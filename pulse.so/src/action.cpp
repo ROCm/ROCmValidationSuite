@@ -538,7 +538,7 @@ bool pulse_action::parse_patterns(const std::string& spec) {
 
 void pulse_action::hip_to_smi_indices(void) {
   int hip_num_gpu_devices;
-  hipGetDeviceCount(&hip_num_gpu_devices);
+  (void)hipGetDeviceCount(&hip_num_gpu_devices);
 
   std::map<uint64_t, amdsmi_processor_handle> smi_map;
   smi_map = rvs::get_smi_pci_map();
@@ -721,7 +721,7 @@ int pulse_action::do_pulse_test(map<int, uint16_t> pulse_gpus_device_index,
 
 int pulse_action::get_num_amd_gpu_devices(void) {
   int hip_num_gpu_devices;
-  hipGetDeviceCount(&hip_num_gpu_devices);
+  (void)hipGetDeviceCount(&hip_num_gpu_devices);
   return hip_num_gpu_devices;
 }
 
