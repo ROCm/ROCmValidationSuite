@@ -14,6 +14,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 
 ### Changed
 
+- `-m` and `-c` accept comma-separated lists of modules and config files.
 
 ## RVS 1.7.0
 
