@@ -27,9 +27,7 @@ sudo zypper install -y cmake doxygen pciutils-devel libpci3 rpm git rpm-build gc
 
 ### ROCm Dependencies
 
-Install ROCm stack, rocBLAS, and appropriate SMI library:
-- **ROCm 7.0+**: Install `amd-smi-lib`
-- **ROCm 6.4 and earlier**: Install `rocm-smi-lib`
+Install ROCm stack, rocBLAS, and `amd-smi-lib`. The current `master` branch calls `find_package(amd_smi)` unconditionally, so `amd-smi-lib` is required for all supported ROCm versions.
 
 ### Building
 
@@ -76,7 +74,7 @@ ctest
 
 ### Running Specific Unit Tests
 
-RVS uses Google Test framework. Build artifacts are in `./build/bin/`.
+RVS uses Google Test framework. Test executables are in `./build/bintest/`; the `rvs` executable is in `./build/bin/`.
 
 ### Running RVS Modules
 
@@ -105,7 +103,7 @@ RVS is a modular system validation and diagnostics tool for AMD GPUs in high-per
 
 ### Core Structure
 
-- **12 validation modules** (`.so` libraries):
+- **11 validation modules** (`.so` libraries):
   - `babel.so` - BabelStream memory bandwidth benchmark
   - `gpup.so` - GPU properties query
   - `gst.so` - GPU stress test (GEMM workloads)
@@ -116,8 +114,8 @@ RVS is a modular system validation and diagnostics tool for AMD GPUs in high-per
   - `peqt.so` - PCIe qualification
   - `pulse.so` - Pulse stress test (beta)
   - `rcqt.so` - ROCm configuration qualification
-  - `testif.so` - Test interface module
   - `tst.so` - Thermal stress test
+- **Test-only module**: `testif.so` is built only when `RVS_BUILD_TESTS` is enabled and contains deliberately failing test-interface implementations. It is not a production validation module.
 
 - **Common CLI interface**: Single `rvs` binary that loads and executes modules dynamically
 
@@ -154,15 +152,15 @@ Exceptions for automation: `bump-*`, `revert-*`, `dependabot/**/*`
 
 ### Pull Request Requirements
 
+Pull requests should reference at least one GitHub issue in the PR description:
+```markdown
+Fixes https://github.com/ROCm/ROCmValidationSuite/issues/123
+```
+
 **All pull requests must:**
-1. Reference at least one GitHub issue in the PR description:
-   ```markdown
-   Fixes https://github.com/ROCm/ROCmValidationSuite/issues/123
-   ```
+1. Pass security scans (enforced via CI)
 
-2. Pass security scans (enforced via CI)
-
-3. Build successfully on target platforms
+2. Build successfully on target platforms
 
 **Merge strategy:** Use "squash and merge" with the PR description as the commit message.
 
@@ -246,11 +244,7 @@ Use bullet points with brief descriptions:
 
 ### ROCm Version Dependencies
 
-The SMI library dependency varies by ROCm version:
-- **ROCm 7.0+**: Uses `amd-smi-lib`
-- **ROCm 6.4 and earlier**: Uses `rocm-smi-lib`
-
-Code that interfaces with SMI must handle both APIs appropriately.
+The SMI dependency on `master` is `amd-smi-lib` (`amd_smi` API) for all ROCm versions. Code that interfaces with SMI should use the `amd_smi` API.
 
 ### GPU Architecture Support
 
