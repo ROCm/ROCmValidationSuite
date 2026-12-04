@@ -332,10 +332,8 @@ bool tst_action::get_all_tst_config_keys(void) {
 
 void tst_action::hip_to_smi_indices(void) {
     int hip_num_gpu_devices;
-    hipGetDeviceCount(&hip_num_gpu_devices);
+    (void)hipGetDeviceCount(&hip_num_gpu_devices);
     // map this to smi as only these are visible
-    uint32_t smi_num_devices;
-    uint64_t val_ui64;
     std::map<uint64_t, amdsmi_processor_handle> smi_map;
 
     //rvs::smi_pci_hdl_mapping();
@@ -362,12 +360,10 @@ void tst_action::hip_to_smi_indices(void) {
 bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
 
     std::string  msg;
-    uint32_t     dev_idx = 0;
     size_t       k = 0;
     int          gpuId;
-    bool gpu_masking = false;    // if HIP_VISIBLE_DEVICES is set, this will be true
     int hip_num_gpu_devices;
-    hipGetDeviceCount(&hip_num_gpu_devices);
+    (void)hipGetDeviceCount(&hip_num_gpu_devices);
 
     vector<TSTWorker> workers(tst_gpus_device_index.size());
     for (;;) {
@@ -471,7 +467,7 @@ int tst_action::get_num_amd_gpu_devices(void) {
     int hip_num_gpu_devices;
     string msg;
 
-    hipGetDeviceCount(&hip_num_gpu_devices);
+    (void)hipGetDeviceCount(&hip_num_gpu_devices);
     return hip_num_gpu_devices;
 }
 
@@ -491,6 +487,7 @@ int tst_action::get_all_selected_gpus(void) {
     if (hipGetDeviceCount(&hip_num_gpu_devices) != hipSuccess ||
         hip_num_gpu_devices < 1)
         return rvs::ACTION_RESULT_ERROR;
+
     // find compatible GPUs to run tst tests
     amd_gpus_found = fetch_gpu_list(hip_num_gpu_devices, tst_gpus_device_index,
         property_device, property_device_id, property_device_all,

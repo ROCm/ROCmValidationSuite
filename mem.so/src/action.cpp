@@ -246,6 +246,7 @@ int mem_action::get_num_amd_gpu_devices(void) {
 
     if (hipGetDeviceCount(&hip_num_gpu_devices) != hipSuccess)
         hip_num_gpu_devices = 0;
+
     if (hip_num_gpu_devices == 0) {  // no AMD compatible GPU
         msg = action_name + " " + MODULE_NAME + " " + MEM_NO_COMPATIBLE_GPUS;
         rvs::lp::Log(msg, rvs::logerror);
