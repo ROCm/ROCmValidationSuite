@@ -131,6 +131,9 @@ bool fetch_gpu_list(int hip_num_gpu_devices, map<int, uint16_t>& gpus_device_ind
   bool amd_gpus_found = false;
   bool mcm_die = false;
   bool amd_mcm_gpu_found = false;
+  // Logged only once a secondary die is seen, since a single-die gfx90a GPU
+  // is indistinguishable from a primary die
+  std::vector<std::string> mcm_die_msgs;
 
   for (int i = 0; i < hip_num_gpu_devices; i++) {
 
@@ -194,15 +197,13 @@ bool fetch_gpu_list(int hip_num_gpu_devices, map<int, uint16_t>& gpus_device_ind
     if (mcm_check && (std::string{props.gcnArchName}.find("gfx90a") != std::string::npos)){
       std::stringstream msg_stream;
       mcm_die =  gpu_check_if_mcm_die(i);
-      if (mcm_die) {
-        msg_stream.str("");
-        msg_stream << "GPU ID : " << std::setw(5) << gpu_id << " - " << "Device : " << std::setw(5) << devId <<
-          " - " << "GPU is a die/chiplet in Multi-Chip Module (MCM) GPU";
-        rvs::lp::Log(msg_stream.str(), rvs::logresults);
+      msg_stream << "GPU ID : " << std::setw(5) << gpu_id << " - " << "Device : " << std::setw(5) << devId <<
+        " - " << "GPU is " << std::left << std::setw(9) << (mcm_die ? "SECONDARY" : "PRIMARY") << " die in Multi-Chip Module (MCM) GPU";
+      mcm_die_msgs.push_back(msg_stream.str());
 
+      if (mcm_die) {
         amd_mcm_gpu_found = true;
         if (mcm_type) mcm_type->push_back(mcm_type_t::SECONDARY);
-
       } else {
         if (mcm_type) mcm_type->push_back(mcm_type_t::PRIMARY);
       }
@@ -221,6 +222,9 @@ bool fetch_gpu_list(int hip_num_gpu_devices, map<int, uint16_t>& gpus_device_ind
   }
 
   if (amd_mcm_gpu_found && mcm_check) {
+    for (const auto& msg : mcm_die_msgs)
+      rvs::lp::Log(msg, rvs::logresults);
+
     std::stringstream msg_stream;
     msg_stream.str("");
     msg_stream << "Note: The system has Multi-Chip Module (MCM) GPU/s." << "\n"

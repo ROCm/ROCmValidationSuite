@@ -155,6 +155,12 @@ void IETWorker::computeThread(void) {
   }
 }
 
+static std::string power_to_str(float power, int width = 0) {
+  char buff[32];
+  snprintf(buff, sizeof(buff), "%*.1f", width, power);
+  return buff;
+}
+
 /**
  * @brief performs the Input EDPp stress (IET) test on the given GPU (attempts to sustain
  * the target power)
@@ -192,6 +198,7 @@ bool IETWorker::do_iet_power_stress(void) {
   // record EDPp ramp-up start time
   iet_start_time = std::chrono::system_clock::now();
 
+  bool power_supported = false;
   for (;;) {
     // check if stop signal was received
     if (rvs::lp::Stopping())
@@ -202,8 +209,16 @@ bool IETWorker::do_iet_power_stress(void) {
     // get GPU's current/average power
     amdsmi_power_info_t pwr_info;
     amdsmi_status_t smi_stat = amdsmi_get_power_info(smi_device_handle, &pwr_info);
-    if (smi_stat == AMDSMI_STATUS_SUCCESS) {
+    /* A failed query can't show the device lacks power telemetry,
+       so it must not lead to pass by default */
+    if (smi_stat != AMDSMI_STATUS_SUCCESS) {
+      power_supported = true;
+    }
+    /* Devices without their own power telemetry (e.g. a secondary
+       partition) report success with UINT64_MAX */
+    else if (pwr_info.socket_power != UINT64_MAX) {
       cur_power_value = static_cast<float>(pwr_info.socket_power);
+      power_supported = true;
     }
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
@@ -220,7 +235,7 @@ bool IETWorker::do_iet_power_stress(void) {
     total_time_ms = time_diff(end_time, iet_start_time);
 
     msg = "[" + action_name + "] " + "[GPU:: " + gpuid_buff + "] " +
-      "Power(W) " + std::to_string(cur_power_value);
+      "Power(W) " + power_to_str(cur_power_value, 6);
     rvs::lp::Log(msg, rvs::logresults);
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
@@ -242,31 +257,39 @@ bool IETWorker::do_iet_power_stress(void) {
     }
   }
 
-  // check whether we reached the target power or within the tolerance limit
-  if(max_power >= (target_power - (target_power * tolerance))) {
-    msg = "[" + action_name + "] " + MODULE_NAME + " " +
-      std::to_string(gpu_id) + " " + " Average power met the target power :" + " " + std::to_string(max_power);
-    rvs::lp::Log(msg, rvs::loginfo);
-    result = true;
-  }
-  else {
+  if(mcm_type == mcm_type_t::PRIMARY) {
 
-    if(mcm_type == mcm_type_t::PRIMARY) {
+    // check whether we reached the target power or within the tolerance limit
+    if(max_power >= (target_power - (target_power * tolerance))) {
+      msg = "[" + action_name + "] " + MODULE_NAME + " " +
+        std::to_string(gpu_id) + " " + " Average power met the target power :" + " " + power_to_str(max_power);
+      rvs::lp::Log(msg, rvs::loginfo);
+      result = true;
+    }
+    // Socket power of a partitioned GPU is reported on its first partition
+    else if (!power_supported) {
+      msg = "[" + action_name + "] " + MODULE_NAME + " " +
+        std::to_string(gpu_id) + " " + " No power reporting present for this device " \
+        "(e.g. secondary partition), considering the test as pass by default";
+      rvs::lp::Log(msg, rvs::loginfo);
+      result = true;
+    }
+    else{
       msg = "[" + action_name + "] " + MODULE_NAME + " " +
         std::to_string(gpu_id) + " " + " Average power could not meet the target power  \
         in the given interval, increase the duration and try again, \
-        Average power is :" + " " + std::to_string(max_power);
+        Average power is :" + " " + power_to_str(max_power);
       rvs::lp::Log(msg, rvs::loginfo);
       result = false;
     }
-    else {
+  }
+  else {
       /* For secondary MCM, there is no power reporting - so by default considering it as pass */
       msg = "[" + action_name + "] " + MODULE_NAME + " " +
         std::to_string(gpu_id) + " " + " No power reporting present for  \
         secondary MCM, considering the test as pass by default" ;
       rvs::lp::Log(msg, rvs::loginfo);
       result = true;
-    }
   }
 
   if (IETWorker::bjson)
