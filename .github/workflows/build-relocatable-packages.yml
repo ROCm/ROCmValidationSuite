@@ -43,7 +43,7 @@ env:
   # Leave unset unless you pin a version via repo variable or workflow_dispatch input.
   # With vars.ROCM_SDK_RELEASE_URL set, the script picks latest X.Y.Z from that listing for GPU_FAMILY.
   ROCM_VERSION: ${{ vars.ROCM_VERSION }}
-  GPU_FAMILY: ${{ vars.GPU_FAMILY || 'gfx110X-all' }}
+  GPU_FAMILY: ${{ github.event_name == 'schedule' && vars.GPU_FAMILY_NIGHTLY || vars.GPU_FAMILY || 'gfx110X-all' }}
   BUILD_TYPE: Release
   # TransferBench CLI: OFF in build_packages_local.sh by default; ON in CI unless overridden.
   BUILD_TRANSFERBENCH_CLI: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.build_transferbench_cli && 'ON' || 'OFF') || vars.BUILD_TRANSFERBENCH_CLI || 'ON' }}
@@ -309,6 +309,9 @@ jobs:
         run: |
           echo "UPLOAD_TARGET=${LOCAL_PACKAGE_SERVER_URL}" >> "$GITHUB_ENV"
 
+      - name: Remove any pre-existing ROCm SDK
+        run: rm -rf "$HOME/rocm-sdk"
+          
       - name: Build and Package RVS
         run: |
           chmod +x build_packages_local.sh
@@ -510,6 +513,9 @@ jobs:
           LOCAL_PACKAGE_SERVER_URL: ${{ vars.LOCAL_PACKAGE_SERVER_URL }}
         run: |
           echo "UPLOAD_TARGET=${LOCAL_PACKAGE_SERVER_URL}" >> "$GITHUB_ENV"
+
+      - name: Remove any pre-existing ROCm SDK
+        run: rm -rf "$HOME/rocm-sdk"
 
       - name: Build and Package RVS
         run: |
