@@ -58,6 +58,8 @@ const std::map<uint16_t, std::string> gpu_dev_map = {
   {0x75a3, "MI355X"},    // MI355X LC
   {0x75a8, "MI350P"},     // MI350P workstation (450W / 600W disambiguated by power cap)
   {0x75c1, "MI450X"},    // MI450X
+  /* gfx1151 (RDNA3.5) - Ryzen AI Max+ 395 / Radeon 8060S APU (#1263) */
+  {0x5510, "gfx1151"},
   /* Navi 21 (RDNA2) - DID from internal PCI table */
   {0x73a3, "nv21"}, {0x73ae, "nv21"}, {0x73a5, "nv21"}, {0x73ab, "nv21"},
   {0x73af, "nv21"}, {0x73bf, "nv21"}, {0x73df, "nv21"}, {0x73e1, "nv21"},

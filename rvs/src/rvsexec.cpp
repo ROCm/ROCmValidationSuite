@@ -39,6 +39,7 @@
 #include "include/rvsliblogger.h"
 #include "include/rvsoptions.h"
 #include "include/rvstrace.h"
+#include "include/gpu_util.h"
 #include "include/rvs_util.h"
 
 #define MODULE_NAME_CAPS "CLI"
@@ -211,10 +212,19 @@ int rvs::exec::run() {
       }
     }
 
+    /* -m is documented for MI-series GPUs, but the default module conf. below
+     * is platform-independent. Instead of hard-erroring when the GPU has no
+     * platform-specific directory (e.g. gfx1151 APU, #1263), fall back to the
+     * generic conf/ path. Only error if no GPU is detected at all. */
     std::string platform_name = get_gpu_name();
     if (platform_name.empty()) {
-      rvs::logger::Err("No platform support for the detected GPU or no GPU detected !", MODULE_NAME_CAPS);
-      return -1;
+      std::vector<uint16_t> detected_ids;
+      gpu_get_all_gpu_id(&detected_ids);
+      if (detected_ids.empty()) {
+        rvs::logger::Err("No GPU detected !", MODULE_NAME_CAPS);
+        return -1;
+      }
+      rvs::logger::log("No platform-specific configuration for the detected GPU; falling back to the default module configuration !", rvs::loginfo);
     }
 
     for (const auto& module : module_list) {
