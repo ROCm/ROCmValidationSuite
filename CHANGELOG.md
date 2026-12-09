@@ -15,6 +15,12 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 ### Changed
 
 - `-m` and `-c` accept comma-separated lists of modules and config files.
+- MI250X IET stress allows a 1% power tolerance.
+
+### Resolved issues
+
+- IET invalid power value and false pass on GPU partitions without power reporting.
+- IET and pulse MCM die type mismatch when `device` or `device_index` selects a subset.
 
 ## RVS 1.7.0
 

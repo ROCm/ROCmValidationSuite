@@ -203,12 +203,12 @@ bool fetch_gpu_list(int hip_num_gpu_devices, map<int, uint16_t>& gpus_device_ind
 
       if (mcm_die) {
         amd_mcm_gpu_found = true;
-        if (mcm_type) mcm_type->push_back(mcm_type_t::SECONDARY);
+        if (mcm_type && cur_gpu_selected) mcm_type->push_back(mcm_type_t::SECONDARY);
       } else {
-        if (mcm_type) mcm_type->push_back(mcm_type_t::PRIMARY);
+        if (mcm_type && cur_gpu_selected) mcm_type->push_back(mcm_type_t::PRIMARY);
       }
     } else {
-      if(mcm_check && mcm_type)
+      if(mcm_check && mcm_type && cur_gpu_selected)
         mcm_type->push_back(mcm_type_t::PRIMARY);
     }
 
