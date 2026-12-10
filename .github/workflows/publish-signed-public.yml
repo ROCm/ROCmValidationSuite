@@ -35,7 +35,9 @@ permissions:
 jobs:
   publish-signed-streams:
     name: Publish signed nightly and release
-    if: github.event_name == 'schedule' || github.event.inputs.run_number == ''
+    if: >-
+      (github.repository == 'ROCm/ROCmValidationSuite' || vars.RVS_SIGNING_PUBLISH_ENABLED == 'true') &&
+      (github.event_name == 'schedule' || github.event.inputs.run_number == '')
     runs-on: ${{ vars.RUNNER_LABEL_UTILITY || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -72,7 +74,9 @@ jobs:
 
   promote-rc-to-stable-staging:
     name: Copy public RC build to stable-staging
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_number != ''
+    if: >-
+      (github.repository == 'ROCm/ROCmValidationSuite' || vars.RVS_SIGNING_PUBLISH_ENABLED == 'true') &&
+      github.event_name == 'workflow_dispatch' && github.event.inputs.run_number != ''
     runs-on: ${{ vars.RUNNER_LABEL_UTILITY || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -106,3 +110,4 @@ jobs:
           AWS_PUB_ARN: ${{ secrets.AWS_PUB_ARN }}
           RUN_NUMBER: ${{ github.event.inputs.run_number }}
           AWS_DEFAULT_REGION: us-east-1
+
