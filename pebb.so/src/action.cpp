@@ -514,13 +514,17 @@ int pebb_action::print_running_average(pebbworker* pWorker) {
       // (do not reset final totals as this is just intermediate query)
       pWorker->get_final_data(&src_node, &dst_node, &bidir,
           &current_size, &duration, false);
-    RVSTRACE_
-      bandwidth = current_size/duration/1000/1000/1000;
-    if (bidir) {
+    if (duration > 0) {
       RVSTRACE_
-        bandwidth *=2;
+        bandwidth = current_size/duration/1000/1000/1000;
+      if (bidir) {
+        RVSTRACE_
+          bandwidth *=2;
+      }
+      snprintf( buff, sizeof(buff), "%.3f GBps (*)", bandwidth);
+    } else {
+      snprintf( buff, sizeof(buff), "(pending)");
     }
-    snprintf( buff, sizeof(buff), "%.3f GBps (*)", bandwidth);
   }
 
   RVSTRACE_

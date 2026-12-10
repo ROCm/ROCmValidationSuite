@@ -369,8 +369,9 @@ int pbqtworker::do_transfer() {
 
     for (size_t i = 0; brun && i < block_size.size(); i++) {
       current_size = block_size[i];
+      uint32_t num_timed = 0;
       sts = pHsa->SendTraffic(src_node, dst_node, current_size,
-          bidirect, b2b, warm_calls, hot_calls, &duration);
+          bidirect, b2b, warm_calls, hot_calls, &duration, &num_timed);
 
       if (sts) {
         msg = "internal error, src: " + std::to_string(src_node)
@@ -382,7 +383,7 @@ int pbqtworker::do_transfer() {
 
       {
         std::lock_guard<std::mutex> lk(cntmutex);
-        running_size += current_size;
+        running_size += current_size * num_timed;
         running_duration += duration;
       }
     }
