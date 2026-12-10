@@ -761,6 +761,7 @@ jobs:
       needs.build-ubuntu.result == 'success' &&
       needs.build-centos.result == 'success' &&
       (github.repository == 'ROCm/ROCmValidationSuite' || vars.RVS_S3_UPLOAD_ENABLED == 'true') &&
+      (github.repository == 'ROCm/ROCmValidationSuite' || vars.RVS_SIGNING_PUBLISH_ENABLED == 'true') &&
       vars.AWS_S3_BUCKET != ''
     steps:
       - name: Checkout Repository
@@ -1030,3 +1031,4 @@ jobs:
           name: build-report
           path: build-report.md
           retention-days: 90
+
