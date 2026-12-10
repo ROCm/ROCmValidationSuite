@@ -2283,6 +2283,11 @@ The test passes if the peak power measured during the run meets or exceeds
 `target_power * (1 - tolerance)`. When JSON output is enabled (`-j`), an
 `average power` field is also included in the result record.
 
+A device without its own power reporting, such as the secondary die of an MCM
+GPU or the second partition of a GPU in DPX mode, is reported as pass. Socket
+power is reported on the primary die or the first partition, so select every
+die or partition of a GPU for that GPU to reach `target_power`.
+
 ### Examples
 
 **Example:**
@@ -2313,35 +2318,35 @@ Sample output (first action, abridged):
 
     [RESULT] [302166.984877] Action name :iet-stress-1400W-true
     [RESULT] [302167.47707 ] Module name :iet
-    [RESULT] [302167.678963] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 241.000000
-    [RESULT] [302167.679266] [iet-stress-1400W-true] [GPU:: 36479] Power(W) 238.000000
-    [RESULT] [302167.679363] [iet-stress-1400W-true] [GPU:: 17010] Power(W) 242.000000
-    [RESULT] [302167.679366] [iet-stress-1400W-true] [GPU:: 27226] Power(W) 251.000000
-    [RESULT] [302167.686277] [iet-stress-1400W-true] [GPU::  1590] Power(W) 244.000000
-    [RESULT] [302167.686419] [iet-stress-1400W-true] [GPU:: 57875] Power(W) 247.000000
-    [RESULT] [302167.686591] [iet-stress-1400W-true] [GPU:: 11806] Power(W) 243.000000
-    [RESULT] [302167.686605] [iet-stress-1400W-true] [GPU:: 51771] Power(W) 239.000000
-    [RESULT] [302172.680300] [iet-stress-1400W-true] [GPU:: 36479] Power(W) 1398.000000
-    [RESULT] [302172.680303] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1398.000000
-    [RESULT] [302172.680570] [iet-stress-1400W-true] [GPU:: 27226] Power(W) 1398.000000
-    [RESULT] [302172.680606] [iet-stress-1400W-true] [GPU:: 17010] Power(W) 1398.000000
-    [RESULT] [302172.687273] [iet-stress-1400W-true] [GPU:: 57875] Power(W) 1399.000000
-    [RESULT] [302172.687390] [iet-stress-1400W-true] [GPU::  1590] Power(W) 1399.000000
-    [RESULT] [302172.687638] [iet-stress-1400W-true] [GPU:: 11806] Power(W) 1400.000000
-    [RESULT] [302172.687845] [iet-stress-1400W-true] [GPU:: 51771] Power(W) 1399.000000
-    [RESULT] [302177.681560] [iet-stress-1400W-true] [GPU:: 36479] Power(W) 1395.000000
-    [RESULT] [302177.681561] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1393.000000
-    [RESULT] [302177.681698] [iet-stress-1400W-true] [GPU:: 27226] Power(W) 1394.000000
-    [RESULT] [302177.681724] [iet-stress-1400W-true] [GPU:: 17010] Power(W) 1395.000000
+    [RESULT] [302167.678963] [iet-stress-1400W-true] [GPU:: 42583] Power(W)  241.0
+    [RESULT] [302167.679266] [iet-stress-1400W-true] [GPU:: 36479] Power(W)  238.0
+    [RESULT] [302167.679363] [iet-stress-1400W-true] [GPU:: 17010] Power(W)  242.0
+    [RESULT] [302167.679366] [iet-stress-1400W-true] [GPU:: 27226] Power(W)  251.0
+    [RESULT] [302167.686277] [iet-stress-1400W-true] [GPU::  1590] Power(W)  244.0
+    [RESULT] [302167.686419] [iet-stress-1400W-true] [GPU:: 57875] Power(W)  247.0
+    [RESULT] [302167.686591] [iet-stress-1400W-true] [GPU:: 11806] Power(W)  243.0
+    [RESULT] [302167.686605] [iet-stress-1400W-true] [GPU:: 51771] Power(W)  239.0
+    [RESULT] [302172.680300] [iet-stress-1400W-true] [GPU:: 36479] Power(W) 1398.0
+    [RESULT] [302172.680303] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1398.0
+    [RESULT] [302172.680570] [iet-stress-1400W-true] [GPU:: 27226] Power(W) 1398.0
+    [RESULT] [302172.680606] [iet-stress-1400W-true] [GPU:: 17010] Power(W) 1398.0
+    [RESULT] [302172.687273] [iet-stress-1400W-true] [GPU:: 57875] Power(W) 1399.0
+    [RESULT] [302172.687390] [iet-stress-1400W-true] [GPU::  1590] Power(W) 1399.0
+    [RESULT] [302172.687638] [iet-stress-1400W-true] [GPU:: 11806] Power(W) 1400.0
+    [RESULT] [302172.687845] [iet-stress-1400W-true] [GPU:: 51771] Power(W) 1399.0
+    [RESULT] [302177.681560] [iet-stress-1400W-true] [GPU:: 36479] Power(W) 1395.0
+    [RESULT] [302177.681561] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1393.0
+    [RESULT] [302177.681698] [iet-stress-1400W-true] [GPU:: 27226] Power(W) 1394.0
+    [RESULT] [302177.681724] [iet-stress-1400W-true] [GPU:: 17010] Power(W) 1395.0
     ...
-    [RESULT] [302347.724033] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1399.000000
+    [RESULT] [302347.724033] [iet-stress-1400W-true] [GPU:: 42583] Power(W) 1399.0
     [RESULT] [302347.724905] [iet-stress-1400W-true] [GPU:: 27226] pass: TRUE
     [RESULT] [302347.727817] [iet-stress-1400W-true] [GPU:: 17010] pass: TRUE
     [RESULT] [302347.729796] [iet-stress-1400W-true] [GPU:: 42583] pass: TRUE
-    [RESULT] [302347.730984] [iet-stress-1400W-true] [GPU:: 11806] Power(W) 1400.000000
-    [RESULT] [302347.730984] [iet-stress-1400W-true] [GPU::  1590] Power(W) 1401.000000
-    [RESULT] [302347.730997] [iet-stress-1400W-true] [GPU:: 57875] Power(W) 1400.000000
-    [RESULT] [302347.731021] [iet-stress-1400W-true] [GPU:: 51771] Power(W) 1399.000000
+    [RESULT] [302347.730984] [iet-stress-1400W-true] [GPU:: 11806] Power(W) 1400.0
+    [RESULT] [302347.730984] [iet-stress-1400W-true] [GPU::  1590] Power(W) 1401.0
+    [RESULT] [302347.730997] [iet-stress-1400W-true] [GPU:: 57875] Power(W) 1400.0
+    [RESULT] [302347.731021] [iet-stress-1400W-true] [GPU:: 51771] Power(W) 1399.0
     [RESULT] [302347.732052] [iet-stress-1400W-true] [GPU:: 36479] pass: TRUE
     [RESULT] [302347.737108] [iet-stress-1400W-true] [GPU::  1590] pass: TRUE
     [RESULT] [302347.739075] [iet-stress-1400W-true] [GPU:: 11806] pass: TRUE
