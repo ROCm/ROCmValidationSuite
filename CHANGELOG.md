@@ -11,6 +11,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 - Added ERROR and SKIPPED action results alongside PASS and FAIL.
 - Publish complete signed nightly and release packages to the public repos.
 - copy a public RC build to stable-staging by build number.
+- IET power stress test for MI450X.
 
 ### Changed
 
