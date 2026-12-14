@@ -252,7 +252,7 @@ void pbqtworker_b2b::run() {
     // get transfer duration
     double duration = pHsa->GetCopyTime(bidirect,
                                   ctx_fwd.Sig, ctx_rev.Sig)/1000000000;
-    {
+    if (duration > 0) {
       RVSTRACE_
       std::lock_guard<std::mutex> lk(cntmutex);
       running_size += b2b_block_size;

@@ -1603,7 +1603,7 @@ void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
     *err += error_checking("test11[Memory stress test]",  0);
     (void)hipEventElapsedTime(&elapsedtime, start, stop);
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 11: elapsedtime = " 
-      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2*n+1)*tot_num_blocks/elapsedtime) + "GB/s ";
+      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2.0*n+1)*tot_num_blocks*BLOCKSIZE/(elapsedtime*1e6)) + "GB/s ";
     rvs::lp::Log(msg, rvs::logresults);
 
     (void)hipEventDestroy(start);
