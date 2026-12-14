@@ -328,6 +328,9 @@ void MemWorker::setup_memory(char*& ptr, unsigned int& tot_num_blocks) {
                                  std::to_string(tot_num_blocks) + " blocks of " +
                                  std::to_string(BLOCKSIZE) + " bytes available");
     }
+    // The reserve is taken twice: once from the free memory above, and once
+    // here. When free memory is the limit, 2 * MEM_NUM_SAVE_BLOCKS (32 MiB)
+    // stays unused. This was always the case, so it is kept unchanged.
     tot_num_blocks -= MEM_NUM_SAVE_BLOCKS ; //magic number 16 MB
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +

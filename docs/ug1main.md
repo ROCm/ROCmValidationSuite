@@ -2563,9 +2563,11 @@ Test 11.
 <tr><th class="head">Config Key</th> <th class="head">Type</th><th class="head"> Description</th></tr>
 <tr><td>mem_blocks</td><td>Integer</td>
 <td>Amount of GPU memory to test, in blocks of 1 MiB. Every test checks only
-this memory, not the whole GPU. If the GPU has less free memory, the tests use
-the free memory minus a reserve of 16 MiB. A value of 0 tests all free memory
-and can take a long time on large GPUs. The default value is 256.</td></tr>
+this memory, not the whole GPU. If the GPU has less free memory than this, the
+tests use the free memory minus a reserve of 32 MiB. If 32 MiB or less is free,
+every test reports ERROR. A value of 0 tests all free memory (minus the same
+reserve) and can take a long time on large GPUs. The default value is
+256.</td></tr>
 <tr><td>num_passes</td><td>Integer</td>
 <td>Number of passes (repeats) per block in each test. The default value is
 1.</td></tr>
