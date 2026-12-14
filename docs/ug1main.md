@@ -2611,6 +2611,23 @@ ERROR counts appear only when they are not zero:
 Tests that pass also log the legacy pass message (for example
 `Test 1 : PASS`) before the result line.
 
+### Behavior notes
+
+- All enabled tests run, even when an earlier test fails or reports ERROR. The
+  action result is FAIL if any test on any GPU detected memory errors, ERROR if
+  none failed but a test could not complete, and PASS otherwise.
+- A HIP failure in a test marks that test as ERROR. It does not stop RVS. If the
+  memory cannot be allocated, every enabled test on that GPU reports ERROR.
+- Tests 5, 8 and 9 do not rerun after errors. Every miscompare is counted, and
+  the error totals are 64-bit.
+- Memory sizes are 64-bit, so GPUs with 4 GiB or more of tested memory are
+  supported in all tests, including Test 11.
+- Tests 7 and 9 check every 1 MiB block of the memory under test (set by
+  `mem_blocks`). They can take longer than before, when they checked only one
+  block.
+- Blocks are not processed twice when `mem_blocks` is more than 128. Before,
+  the second pass made the read-modify-write tests report false errors.
+
 With JSON output enabled, each test on each GPU produces one record:
 
 <div class="pst-scrollable-table-container">

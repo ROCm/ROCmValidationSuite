@@ -21,15 +21,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 
 - IET invalid power value and false pass on GPU partitions without power reporting.
 - IET and pulse MCM die type mismatch when `device` or `device_index` selects a subset.
-- MEM reported PASS even when tests detected memory errors. Each test now logs a PASS, FAIL or ERROR result line with the GPU ID and error count, and each GPU logs a summary. All enabled tests still run, and the action result is FAIL if any test detected errors.
-- MEM error details are logged at ERROR level with hex values, and every miscompare is counted.
-- A HIP failure in MEM marks the test as ERROR instead of aborting RVS.
-- MEM no longer reruns tests 5, 8 and 9 after errors, which could hide the first failure; `num_iter` now only sets the stress test iteration count.
-- MEM memory size is now 64-bit. Before, sizes of 4 GiB or more were truncated when the memory was allocated, and the stress test (Test 11) used a 32-bit size.
-- MEM Test 7 (read check) and Test 9 now check every block of the memory under test (set by `mem_blocks`). Before, they checked one 1 MiB region only. These tests can take longer.
-- MEM no longer processes blocks twice when `mem_blocks` is more than 128 (the default is 256). The second pass made the read-modify-write tests report false errors. `mem_blocks` now sets only the amount of memory to test. A value of 0 now tests all free memory. Before, it launched no work.
-- MEM error totals are 64-bit, so a large error count cannot wrap to 0.
-- MEM `thrds_per_blk` has no effect. Tests 1 to 10 use one thread per 1 MiB block, as they did in practice.
+- MEM now reports PASS, FAIL or ERROR per test and per GPU, runs all enabled tests, and fails the action when memory errors are detected.
 
 ## RVS 1.7.0
 
