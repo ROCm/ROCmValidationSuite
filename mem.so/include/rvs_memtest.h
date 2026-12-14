@@ -91,13 +91,6 @@
     printf("%sPASSED!%s\n", KGRN, KNRM);                                                           \
     exit(0);
 
-#define failed(...)                                                                                \
-    printf("%serror: ", KRED);                                                                     \
-    printf(__VA_ARGS__);                                                                           \
-    printf("\n");                                                                                  \
-    printf("error: TEST FAILED\n%s", KNRM);                                                        \
-    abort();
-
 #define warn(...)                                                                                  \
     printf("%swarn: ", KYEL);                                                                      \
     printf(__VA_ARGS__);                                                                           \
@@ -143,6 +136,7 @@ void  allocate_small_mem(void);
 unsigned int get_random_num(void);
 uint64_t get_random_num_long(void);
 unsigned int error_checking(const std::string& msg, unsigned int blockidx);
+void clear_error_count(void);
 unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2);
 unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2);
 void  movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,

@@ -21,6 +21,10 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 
 - IET invalid power value and false pass on GPU partitions without power reporting.
 - IET and pulse MCM die type mismatch when `device` or `device_index` selects a subset.
+- MEM reported PASS even when tests detected memory errors. Each test now logs a PASS, FAIL or ERROR result line with the GPU ID and error count, and each GPU logs a summary. All enabled tests still run, and the action result is FAIL if any test detected errors.
+- MEM error details are logged at ERROR level with hex values, and every miscompare is counted.
+- A HIP failure in MEM marks the test as ERROR instead of aborting RVS.
+- MEM no longer reruns tests 5, 8 and 9 after errors, which could hide the first failure; `num_iter` now only sets the stress test iteration count.
 
 ## RVS 1.7.0
 

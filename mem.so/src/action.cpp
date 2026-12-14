@@ -79,12 +79,30 @@ mem_action::~mem_action() {
 /**
  * @brief runs the MEM test stress session
  * @param mem_gpus_device_index <gpu_index, gpu_id> map
- * @return true if no error occured, false otherwise
+ * @return ACTION_RESULT_FAIL if any GPU had memory errors, otherwise
+ * ACTION_RESULT_ERROR if any test could not run or the run was stopped,
+ * otherwise ACTION_RESULT_PASS
  */
-bool mem_action::do_mem_stress_test(map<int, uint16_t> mem_gpus_device_index) {
+int mem_action::do_mem_stress_test(map<int, uint16_t> mem_gpus_device_index) {
 
     uint64_t k = 0;
     string    msg;
+    bool      any_fail = false;
+    bool      any_error = false;
+
+    auto collect = [&](MemWorker& worker) {
+        if (worker.get_result() == rvs::ACTION_RESULT_FAIL)
+            any_fail = true;
+        else if (worker.get_result() != rvs::ACTION_RESULT_PASS)
+            any_error = true;
+    };
+    auto overall = [&]() {
+        if (any_fail)
+            return rvs::ACTION_RESULT_FAIL;
+        if (any_error || rvs::lp::Stopping())
+            return rvs::ACTION_RESULT_ERROR;
+        return rvs::ACTION_RESULT_PASS;
+    };
 
     for (;;) {
         unsigned int i = 0;
@@ -138,22 +156,25 @@ bool mem_action::do_mem_stress_test(map<int, uint16_t> mem_gpus_device_index) {
                 workers[i].start();
 
             // join threads
-            for (i = 0; i < mem_gpus_device_index.size(); i++)
+            for (i = 0; i < mem_gpus_device_index.size(); i++) {
                 workers[i].join();
+                collect(workers[i]);
+            }
         } else {
             for (i = 0; i < mem_gpus_device_index.size(); i++) {
                 workers[i].start();
                 workers[i].join();
+                collect(workers[i]);
 
                 // check if stop signal was received
                 if (rvs::lp::Stopping())
-                    return false;
+                    return overall();
             }
         }
 
         // check if stop signal was received
         if (rvs::lp::Stopping())
-            return false;
+            return overall();
 
         if (property_count != 0) {
             k++;
@@ -162,7 +183,7 @@ bool mem_action::do_mem_stress_test(map<int, uint16_t> mem_gpus_device_index) {
         }
     }
 
-    return rvs::lp::Stopping() ? false : true;
+    return overall();
 }
 
 /**
@@ -296,10 +317,7 @@ int mem_action::get_all_selected_gpus(void) {
         property_device, property_device_id, property_device_all,
         property_device_index, property_device_index_all);
     if (amd_gpus_found) {
-        if (do_mem_stress_test(mem_gpus_device_index))
-            return rvs::ACTION_RESULT_PASS;
-
-        return rvs::lp::Stopping() ? rvs::ACTION_RESULT_ERROR : rvs::ACTION_RESULT_FAIL;
+        return do_mem_stress_test(mem_gpus_device_index);
     } else {
       msg = "No devices match criteria from the test configuration.";
       rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);

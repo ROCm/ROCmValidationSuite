@@ -2525,10 +2525,22 @@ Use the ASIC `pulse_single.conf` for the GEMM operation and matrix size that mat
 The Memory module tests GPU memory for hardware errors and soft errors using
 HIP. It executes a configurable suite of memory test algorithms that exercise
 various data patterns and access sequences. Each test can be individually
-included or excluded. The module reports errors found per test and passes only
-if no memory errors are detected.
+included or excluded.
 
-The following tests are available (referenced by index in `exclude`):
+Every enabled test runs on every selected GPU, even when an earlier test fails.
+Each test result is one of:
+
+- **PASS**: no memory errors were detected.
+- **FAIL**: one or more memory errors (miscompares) were detected.
+- **ERROR**: a HIP call failed, so the test could not complete. If the memory
+  under test cannot be allocated, every enabled test on that GPU is ERROR.
+
+The action result is FAIL if any test failed on any GPU, otherwise ERROR if any
+test could not complete, otherwise PASS.
+
+The following tests are available (referenced by index in `exclude`). The
+output numbers tests from 1, so index 0 is reported as Test 1 and index 10 as
+Test 11.
 
 | Index | Test Name |
 |---|---|
@@ -2559,24 +2571,42 @@ The following tests are available (referenced by index in `exclude`):
 <td>Number of HIP threads per block launched for each test kernel. The default
 value is 128.</td></tr>
 <tr><td>stress</td><td>Bool</td>
-<td>If true, intended to enable the memory stress test (Test 10) in addition to
+<td>If true, intended to enable the memory stress test (index 10) in addition to
 the standard tests. The default value is false. Note: this key is parsed but
-does not affect which tests run in the current implementation; all tests are
-always executed.</td></tr>
+has no effect in the current implementation; use <b>exclude</b> to choose the
+tests that run.</td></tr>
 <tr><td>mapped_memory</td><td>Bool</td>
 <td>If true, uses host-mapped (pinned) memory instead of device memory for the
 test buffers. The default value is false.</td></tr>
 <tr><td>num_iter</td><td>Integer</td>
-<td>Number of iterations to run per test. The default value is 1.</td></tr>
+<td>Number of read/write iterations in the memory stress test (index 10). Each
+of the other tests runs once per action. The default value is 1.</td></tr>
 <tr><td>exclude</td><td>Collection of Integers</td>
 <td>Space-separated list of test indices (0–10) to skip. For example,
-<b>exclude: 9 10</b> is intended to skip the bit fade and memory stress tests.
-Note: this key is parsed but does not affect which tests run in the current
-implementation; all tests are always executed.</td></tr>
+<b>exclude: 9 10</b> skips the bit fade and memory stress tests.</td></tr>
 </table>
 </div>
 
 ### Output
+
+For every enabled test, each GPU logs one result line at RESULT level:
+
+    [action_1] mem Test <N> : <PASS|FAIL|ERROR> [GPU:: <gpu_id>] memory errors: <count>
+
+When a test detects memory errors, ERROR-level lines report the error count and
+the address, expected value and actual value (in hex) of up to the first 10
+errors. When a HIP call fails, an ERROR-level line reports the HIP error and the
+call that returned it.
+
+After the last test, each GPU logs a summary line at RESULT level. The FAIL and
+ERROR counts appear only when they are not zero:
+
+    [action_1] mem [GPU:: <gpu_id>] Memory tests : <PASS|FAIL|ERROR> (tests run: <n>, passed: <n>, FAIL: <n>, ERROR: <n>)
+
+Tests that pass also log the legacy pass message (for example
+`Test 1 : PASS`) before the result line.
+
+With JSON output enabled, each test on each GPU produces one record:
 
 <div class="pst-scrollable-table-container">
 <table class="table table--middle-left">
@@ -2589,7 +2619,8 @@ implementation; all tests are always executed.</td></tr>
 <td>Number of memory errors detected during the test. A value of 0 indicates
 no errors.</td></tr>
 <tr><td>pass</td><td>Bool</td>
-<td>True if no memory errors were detected for this test.</td></tr>
+<td>True only if the test result is PASS. False if memory errors were detected
+(FAIL) or the test could not complete (ERROR).</td></tr>
 </table>
 </div>
 
@@ -2636,9 +2667,11 @@ Sample output (first action, abridged):
     [RESULT] [302697.890031] [action_1] mem Test 1: Change one bit memory addresss
     [RESULT] [302697.893155] [action_1] mem Test 1: Change one bit memory addresss
     [RESULT] [302697.895754] [action_1] mem Test 1 : PASS
+    [RESULT] [302697.895760] [action_1] mem Test 1 : PASS [GPU:: 42583] memory errors: 0
     [RESULT] [302697.895771] [action_1] mem Test 2: Each Memory location is filled with its own address
     [RESULT] [302697.896227] [action_1] mem Test 1: Change one bit memory addresss
     [RESULT] [302697.900155] [action_1] mem Test 1 : PASS
+    [RESULT] [302697.900161] [action_1] mem Test 1 : PASS [GPU:: 27226] memory errors: 0
     [RESULT] [302697.900173] [action_1] mem Test 2: Each Memory location is filled with its own address
     [RESULT] [302697.903915] [action_1] mem Test 1: Change one bit memory addresss
     ...
@@ -2652,6 +2685,8 @@ Sample output (first action, abridged):
     [RESULT] [302730.724818] [action_1] mem Test 11 : PASS
     [RESULT] [302731.757998] [action_1] mem Test 11: elapsedtime = 2002.477539 bandwidth = 6392.145508GB/s
     [RESULT] [302731.760200] [action_1] mem Test 11 : PASS
+    [RESULT] [302731.760206] [action_1] mem Test 11 : PASS [GPU:: 51771] memory errors: 0
+    [RESULT] [302731.760215] [action_1] mem [GPU:: 51771] Memory tests : PASS (tests run: 10, passed: 10)
 
     +=====================================================================+
     |                 ROCm Validation Suite (RVS) Summary                 |
@@ -2680,6 +2715,18 @@ Sample output (first action, abridged):
     +=====================================================================+
     | action_1                         | MEM            | PASS            |
     +---------------------------------------------------------------------+
+
+Sample output when a test detects memory errors on one GPU (abridged). The
+remaining tests still run, and the action result is FAIL:
+
+    [ERROR ] [302712.104311] [action_1] mem [GPU:: 17010] Test 6 checking complete ::  block id: 0 : 3 memory errors detected, details of the first 3:
+    [ERROR ] [302712.104318] [action_1] mem [GPU:: 17010] error 0: address 0x7f3a40200010 expected 0x10 actual 0x0
+    ...
+    [RESULT] [302712.110502] [action_1] mem Test 6 : FAIL [GPU:: 17010] memory errors: 3
+    ...
+    [RESULT] [302733.304117] [action_1] mem [GPU:: 17010] Memory tests : FAIL (tests run: 10, passed: 9, FAIL: 1)
+    ...
+    | action_1                         | MEM            | FAIL            |
 
 
 ## BABEL module

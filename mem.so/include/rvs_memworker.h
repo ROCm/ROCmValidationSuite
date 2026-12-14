@@ -25,7 +25,10 @@
 #ifndef MEM_SO_INCLUDE_MEM_WORKER_H_
 #define MEM_SO_INCLUDE_MEM_WORKER_H_
 
+#include <stdexcept>
+#include <string>
 #include <vector>
+#include "hip/hip_runtime_api.h"
 #include "include/rvsthreadbase.h"
 #include "include/rvsactionbase.h"
 #include "include/action.h"
@@ -46,14 +49,26 @@
      }
 #endif
 
+/**
+ * @brief HIP API failure raised by HIP_CHECK
+ *
+ * Caught by MemWorker so that a failing HIP call marks the current test
+ * (or the whole GPU, during setup) as ERROR instead of aborting RVS.
+ */
+class MemHipError : public std::runtime_error {
+ public:
+    MemHipError(hipError_t err, const char* call, const char* file, int line)
+        : std::runtime_error(std::string(hipGetErrorName(err)) + " (" +
+                             hipGetErrorString(err) + ") from " + call +
+                             " at " + file + ":" + std::to_string(line)) {}
+};
+
 #define HIP_CHECK(error)                                                                            \
     {                                                                                              \
         hipError_t localError = error;                                                             \
         if ((localError != hipSuccess)&& (localError != hipErrorPeerAccessAlreadyEnabled)&&        \
                      (localError != hipErrorPeerAccessNotEnabled )) {                              \
-            printf("%serror: '%s'(%d) from %s at %s:%d%s\n", KRED, hipGetErrorString(localError),  \
-                   localError, #error, __FILE__, __LINE__, KNRM);                                  \
-            failed("API returned error code.");                                                    \
+            throw MemHipError(localError, #error, __FILE__, __LINE__);                             \
         }                                                                                          \
     }
 
@@ -111,6 +126,9 @@ class MemWorker : public rvs::ThreadBase {
     }
     //! returns the GPU index
     int get_gpu_device_index(void) { return gpu_device_index; }
+
+    //! returns the result of the last run (rvs::actionresult): PASS, FAIL or ERROR
+    int get_result(void) { return result; }
 
     //! sets the run delay
     void set_run_wait_ms(uint64_t _run_wait_ms) { run_wait_ms = _run_wait_ms; }
@@ -205,6 +223,12 @@ class MemWorker : public rvs::ThreadBase {
     void check_target_stress(double gflops_interval);
     void usleep_ex(uint64_t microseconds);
     void Initialization(void);
+    void setup_memory(char*& ptr, unsigned int& tot_num_blocks);
+    void log_test_result(unsigned int test_idx, int test_result, unsigned int num_errors,
+                         const std::string& reason, const std::string& time_taken);
+    void log_summary(unsigned int tests_run, unsigned int tests_passed,
+                     unsigned int tests_failed, unsigned int tests_errored);
+    void release_memory(char* ptr);
 
  protected:
     //! name of the action
@@ -240,7 +264,9 @@ class MemWorker : public rvs::ThreadBase {
     //threads per block
     uint64_t  threadsPerBlock;
     //Mapped memory pointer
-    void*   mappedHostPtr;
+    void*   mappedHostPtr = nullptr;
+    //! result of the last run (rvs::actionresult)
+    int result = rvs::ACTION_RESULT_PASS;
 };
 
 #endif  // MEM_SO_INCLUDE_MEM_WORKER_H_
