@@ -114,7 +114,7 @@ void MemWorker::Initialization(void)
     memdata.num_iterations = num_iterations;
 }
  
-void MemWorker::log_test_result(unsigned int test_idx, int test_result, unsigned int num_errors,
+void MemWorker::log_test_result(unsigned int test_idx, int test_result, uint64_t num_errors,
                                 const std::string& reason, const std::string& time_taken)
 {
     std::string prefix = "[" + action_name + "] " + MODULE_NAME + " ";
@@ -169,7 +169,7 @@ void MemWorker::run_tests(char* ptr, unsigned int tot_num_blocks)
 {
     struct timeval  t0, t1;
     unsigned int i;
-    unsigned int err;
+    uint64_t err;
     unsigned int tests_run = 0;
     unsigned int tests_passed = 0;
     unsigned int tests_failed = 0;
@@ -336,7 +336,8 @@ void MemWorker::setup_memory(char*& ptr, unsigned int& tot_num_blocks) {
 
     rvs::lp::Log(msg, rvs::loginfo);
 
-    unsigned int alloc_size =  tot_num_blocks* BLOCKSIZE;
+    // 64-bit: 4096 blocks (4 GiB) or more does not fit in 32 bits.
+    size_t alloc_size = static_cast<size_t>(tot_num_blocks) * BLOCKSIZE;
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
                         std::to_string(gpu_id) + " " + "Memory to be allocated: " + std::to_string(alloc_size); 

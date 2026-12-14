@@ -2568,8 +2568,9 @@ Test 11.
 <td>Number of passes (repeats) per block in each test. The default value is
 1.</td></tr>
 <tr><td>thrds_per_blk</td><td>Integer</td>
-<td>Number of HIP threads per block launched for each test kernel. The default
-value is 128.</td></tr>
+<td>Accepted for compatibility. It has no effect on the tests. Tests 1 to 10 use
+one thread for each 1 MiB block of memory. Test 11 uses a fixed number of
+threads.</td></tr>
 <tr><td>stress</td><td>Bool</td>
 <td>If true, intended to enable the memory stress test (index 10) in addition to
 the standard tests. The default value is false. Note: this key is parsed but

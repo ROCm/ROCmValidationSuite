@@ -1,6 +1,6 @@
 /********************************************************************************
  *
- * Copyright (c) 2018-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (c) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * MIT LICENSE:
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -224,7 +224,7 @@ class MemWorker : public rvs::ThreadBase {
     void usleep_ex(uint64_t microseconds);
     void Initialization(void);
     void setup_memory(char*& ptr, unsigned int& tot_num_blocks);
-    void log_test_result(unsigned int test_idx, int test_result, unsigned int num_errors,
+    void log_test_result(unsigned int test_idx, int test_result, uint64_t num_errors,
                          const std::string& reason, const std::string& time_taken);
     void log_summary(unsigned int tests_run, unsigned int tests_passed,
                      unsigned int tests_failed, unsigned int tests_errored);

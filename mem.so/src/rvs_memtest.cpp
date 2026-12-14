@@ -351,7 +351,7 @@ __global__ void kernel_test0_read(char* _ptr, char* end_ptr, unsigned int* ptErr
  *
  **************************************************************************/
 
-void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
+void test0(char* _ptr, unsigned int tot_num_blocks,uint64_t* err)
 {
     unsigned int    i;
     char *ptr = _ptr;
@@ -362,11 +362,12 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
     rvs::lp::Log(msg, rvs::logresults);
 
     //test global address
+    // These two kernels walk the whole buffer with a single thread.
     hipLaunchKernelGGL(kernel_test0_global_write,
-        dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr, end_ptr);
+        dim3(1), dim3(1),  0, 0, ptr, end_ptr);
 
     hipLaunchKernelGGL(kernel_test0_global_read, 
-        dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr, end_ptr, 
+        dim3(1), dim3(1),  0, 0, ptr, end_ptr, 
         ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 
     msg = " Test 1 on global address";
@@ -379,7 +380,7 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
 
             grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test0_write,  
-                dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr + i * BLOCKSIZE, end_ptr); 
+                dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK),  0, 0, ptr + i * BLOCKSIZE, end_ptr); 
 		        show_progress(" Test 1 on writing :", i, tot_num_blocks);
 	      }
 
@@ -389,7 +390,7 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
 	          grid.x= GRIDSIZE;
 
             hipLaunchKernelGGL(kernel_test0_read,
-                dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr + i * BLOCKSIZE, end_ptr, 
+                dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK),  0, 0, ptr + i * BLOCKSIZE, end_ptr, 
                 ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 
 		        *err += error_checking("Test 1",  i);
@@ -456,7 +457,7 @@ kernel_test1_read(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned 
     return;
 }
 
-void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test1(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int i;
     char*        end_ptr = ptr + tot_num_blocks * BLOCKSIZE;
@@ -470,7 +471,7 @@ void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	    grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test1_write, 
-                     dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                     dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK),  0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                   (ptr + (i * BLOCKSIZE)) , end_ptr, ptCntOfError); 
 
 	    show_progress("Test1 on writing", i, tot_num_blocks);
@@ -481,7 +482,7 @@ void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	    grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test1_read,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                          ptr + (i * BLOCKSIZE), end_ptr, ptCntOfError, 
                             ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
 
@@ -578,10 +579,10 @@ kernel_move_inv_read(char* _ptr, char* end_ptr,  unsigned int pattern, unsigned 
 }
 
 
-unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2)
+uint64_t move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2)
 {
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
     char* end_ptr = ptr + tot_num_blocks* BLOCKSIZE;
 
     for (i= 0;i < tot_num_blocks; i+= GRIDSIZE){
@@ -589,7 +590,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_write,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                 ptr + i * BLOCKSIZE, end_ptr,  p1); 
 
         show_progress("move_inv_write", i, tot_num_blocks);
@@ -602,7 +603,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_readwrite,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                 ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 
         err += error_checking("Move inv reading and writing to blocks",  i);
@@ -614,7 +615,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_read,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                       ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
         err += error_checking("Move inv reading from blocks",  i);
         show_progress("move_inv_read", i, tot_num_blocks);
@@ -625,7 +626,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 }
 
 
-void test2(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test2(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p1 = 0;
     unsigned int p2 = ~p1;
@@ -669,7 +670,7 @@ void test2(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  **************************************************************************/
 
 
-void test3(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test3(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p0=0x80;
     unsigned int p1 = p0 | (p0 << 8) | (p0 << 16) | (p0 << 24);
@@ -709,7 +710,7 @@ void test3(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  *
  *************************************************************************************/
 
-void test4(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test4(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p1;
     std::string  msg;
@@ -863,7 +864,7 @@ kernel_test5_check(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned
  *
  *************************************************************************************/
 
-void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test5(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
     unsigned int i;
@@ -879,7 +880,7 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 	error_checking("Intializing Test 6 ",  i);
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_init,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr);
         show_progress("Test 6[init]", i, tot_num_blocks);
     }
@@ -890,7 +891,7 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_move,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr);
         show_progress("Test 6[move]", i, tot_num_blocks);
     }
@@ -901,7 +902,7 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_check,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                             ptr + i*BLOCKSIZE, end_ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
         *err += error_checking("Test 6 checking complete :: ",  i);
 	      show_progress("Test 6 [check]", i, tot_num_blocks);
@@ -1012,7 +1013,7 @@ kernel_movinv32_read(char* _ptr, char* end_ptr, unsigned int pattern,
         return;
     }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
 	      return;
@@ -1042,13 +1043,13 @@ kernel_movinv32_read(char* _ptr, char* end_ptr, unsigned int pattern,
 }
 
 
-int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
+uint64_t movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 	 unsigned int lb, unsigned int sval, unsigned int offset)
 {
 
     char* end_ptr = ptr + tot_num_blocks * BLOCKSIZE;
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
 
     for (i=0;i < tot_num_blocks; i+= GRIDSIZE){
         dim3 grid;
@@ -1056,7 +1057,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
         grid.x= GRIDSIZE;
 
         hipLaunchKernelGGL(kernel_movinv32_write,
-                                   dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                                   dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset); 
         show_progress("\nTest 7[moving inversion 32 write]", i, tot_num_blocks);
     }
@@ -1066,7 +1067,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
       grid.x= GRIDSIZE;
       hipLaunchKernelGGL(kernel_movinv32_readwrite,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                             ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 
       err += error_checking("Test 7[movinv32], checking for errors :: ",  i);
@@ -1078,7 +1079,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
        grid.x= GRIDSIZE;
        hipLaunchKernelGGL(kernel_movinv32_read,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                              ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
        err += error_checking("Test 7 [movinv32]",  i);
        show_progress("\nTest 7[moving inversion 32 read]", i, tot_num_blocks);
@@ -1088,7 +1089,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
 }
 
-void test6(char* ptr, unsigned int tot_num_blocks,unsigned int* err)
+void test6(char* ptr, unsigned int tot_num_blocks,uint64_t* err)
 {
     unsigned int i;
     unsigned int pattern;
@@ -1197,7 +1198,7 @@ kernel_test7_read(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* ptE
 }
 
 
-void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test7(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
     std::vector<unsigned int> host_buf(BLOCKSIZE/sizeof(unsigned int));
@@ -1219,7 +1220,7 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	        grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_test7_write,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                                        ptr + i* BLOCKSIZE, end_ptr, ptr, ptCntOfError); 
           show_progress("test8_write", i, tot_num_blocks);
         }
@@ -1230,7 +1231,7 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	        grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_test7_readwrite,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                            ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
 	        *err += error_checking("test8_readwrite",  i);
           show_progress("test8_readwrite", i, tot_num_blocks);
@@ -1242,7 +1243,7 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	          grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test7_read,
-                                 dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                                 dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                               ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 	          *err += error_checking("test8_read",  i);
             show_progress("test8_read", i, tot_num_blocks); 
@@ -1271,7 +1272,7 @@ kernel_modtest_write(char* _ptr, char* end_ptr, unsigned int offset, unsigned in
         return;
     }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
        return;
@@ -1299,7 +1300,7 @@ kernel_modtest_read(char* _ptr, char* end_ptr, unsigned int offset, unsigned int
         return;
     }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
 	      return;
@@ -1315,19 +1316,19 @@ kernel_modtest_read(char* _ptr, char* end_ptr, unsigned int offset, unsigned int
     return;
 }
 
-unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2)
+uint64_t modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2)
 {
 
     char* end_ptr = ptr + tot_num_blocks* BLOCKSIZE;
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
 
     for (i= 0;i < tot_num_blocks; i+= GRIDSIZE){
           dim3 grid;
 
           grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_modtest_write,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                          ptr + i*BLOCKSIZE, end_ptr, offset, p1, p2); 
           show_progress("test9[mod test, write]", i, tot_num_blocks);
     }
@@ -1337,7 +1338,7 @@ unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset
 
          grid.x= GRIDSIZE;
          hipLaunchKernelGGL(kernel_modtest_read,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                          ptr + i*BLOCKSIZE, end_ptr, offset, p1, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
          err += error_checking("test9[mod test, read", i);
          show_progress("test9[mod test, read]", i, tot_num_blocks);
@@ -1347,7 +1348,7 @@ unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset
 
 }
 
-void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test8(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int i;
     unsigned int p1;
@@ -1386,7 +1387,7 @@ void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  *
  **********************************************************************************/
 
-void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
+void test9(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
     unsigned int p1 = 0;
@@ -1404,7 +1405,7 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_write,
-                               dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                               dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                                ptr + i*BLOCKSIZE, end_ptr, p1); 
         show_progress("test 10[bit fade test, write]: ", i, tot_num_blocks);
     }
@@ -1417,7 +1418,7 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
              grid.x= GRIDSIZE;
              hipLaunchKernelGGL(kernel_move_inv_readwrite,
-                               dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                               dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                                ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 	    *err += error_checking("test 10[bit fade test, readwrite] :",  i);
             show_progress("test 10[bit fade test, readwrite] : ", i, tot_num_blocks);
@@ -1431,7 +1432,7 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
            grid.x= GRIDSIZE;
 
             hipLaunchKernelGGL(kernel_move_inv_read,
-                                 dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                                 dim3(memdata.blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                          ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 	    *err += error_checking("test 10[bit fade test, read] : ",  i);
             show_progress("test 10[bit fade test, read] : ", i, tot_num_blocks);
@@ -1459,18 +1460,19 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
  */
 
 __global__ void  
-test10_kernel_write(char* ptr, int memsize, TYPE p1)
+test10_kernel_write(char* ptr, size_t memsize, TYPE p1)
 {
-    int i;
-    int avenumber = memsize/(hipGridDim_x * hipGridDim_y);
+    // size_t: the tested memory can be larger than 2 GiB.
+    size_t i;
+    size_t avenumber = memsize/(hipGridDim_x * hipGridDim_y);
     TYPE* mybuf = (TYPE*)(ptr + blockIdx.x* avenumber);
-    int n = avenumber/(hipBlockDim_x * sizeof(TYPE));
+    size_t n = avenumber/(hipBlockDim_x * sizeof(TYPE));
 
     for(i=0;i < n;i++){
-        int index = i* hipBlockDim_x + threadIdx.x;
+        size_t index = i* hipBlockDim_x + threadIdx.x;
         mybuf[index]= p1;
     }
-    int index = n * hipBlockDim_x + threadIdx.x;
+    size_t index = n * hipBlockDim_x + threadIdx.x;
     if (index*sizeof(TYPE) < avenumber){
         mybuf[index] = p1;
     }
@@ -1479,17 +1481,17 @@ test10_kernel_write(char* ptr, int memsize, TYPE p1)
 }
 
 __global__ void  
-test10_kernel_readwrite(char* ptr, int memsize, TYPE p1, TYPE p2,  unsigned int* ptErrCount,
+test10_kernel_readwrite(char* ptr, size_t memsize, TYPE p1, TYPE p2,  unsigned int* ptErrCount,
 					unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
 {
-    int   avenumber   = memsize/(gridDim.x*gridDim.y);
+    size_t avenumber  = memsize/(gridDim.x*gridDim.y);
     TYPE* mybuf       = (TYPE*)(ptr +  blockIdx.x * avenumber);
-    int   n           = avenumber/( blockDim.x * sizeof(TYPE));
+    size_t n          = avenumber/( blockDim.x * sizeof(TYPE));
     TYPE  localp;
-    int   i;
+    size_t i;
 
     for(i=0; i < n; i++ ){
-        int index = i * blockDim.x  + threadIdx.x;
+        size_t index = i * blockDim.x  + threadIdx.x;
 
         localp = mybuf[index];
         if (localp != p1){
@@ -1500,7 +1502,7 @@ test10_kernel_readwrite(char* ptr, int memsize, TYPE p1, TYPE p2,  unsigned int*
 	mybuf[index] = p2;
     }
 
-    int index = n * blockDim.x + threadIdx.x;
+    size_t index = n * blockDim.x + threadIdx.x;
 
     if (index*sizeof(TYPE) < avenumber){
 	      localp = mybuf[index];
@@ -1515,7 +1517,7 @@ test10_kernel_readwrite(char* ptr, int memsize, TYPE p1, TYPE p2,  unsigned int*
     return;
 }
 
-void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
+void test10(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     TYPE    p1;
     std::string msg;;
@@ -1553,14 +1555,16 @@ void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
     dim3 blockDim(STRESS_BLOCKSIZE);
     HIP_CHECK(hipEventRecord(start, stream));
 
+    const size_t mem_bytes = static_cast<size_t>(tot_num_blocks) * BLOCKSIZE;
+
     hipLaunchKernelGGL(test10_kernel_write,
                          gridDim, blockDim, 0/*dynamic shared*/, stream,     /* launch config*/
-                          ptr, tot_num_blocks*BLOCKSIZE, p1); 
+                          ptr, mem_bytes, p1); 
 
     for(unsigned long i =0;i < n ;i ++){
         hipLaunchKernelGGL(test10_kernel_readwrite,
                                 gridDim, blockDim, 0/*dynamic shared*/, stream,     /* launch config*/
-	                        ptr, tot_num_blocks*BLOCKSIZE, p1, p2,
+	                        ptr, mem_bytes, p1, p2,
 			        ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
 	        p1 = ~p1;
 	        p2 = ~p2;
@@ -1576,7 +1580,7 @@ void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
     *err += error_checking("test11[Memory stress test]",  0);
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 11: elapsedtime = " 
-      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2*n+1)*tot_num_blocks/elapsedtime) + "GB/s ";
+      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2.0*n+1)*tot_num_blocks/elapsedtime) + "GB/s ";
     rvs::lp::Log(msg, rvs::logresults);
 
     if(!(*err)) {
