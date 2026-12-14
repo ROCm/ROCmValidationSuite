@@ -26,7 +26,8 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 - A HIP failure in MEM marks the test as ERROR instead of aborting RVS.
 - MEM no longer reruns tests 5, 8 and 9 after errors, which could hide the first failure; `num_iter` now only sets the stress test iteration count.
 - MEM memory size is now 64-bit. Before, sizes of 4 GiB or more were truncated when the memory was allocated, and the stress test (Test 11) used a 32-bit size.
-- MEM Test 7 (read check) and Test 9 now check every block of memory. Before, they checked one 1 MiB region only. These tests can take longer.
+- MEM Test 7 (read check) and Test 9 now check every block of the memory under test (set by `mem_blocks`). Before, they checked one 1 MiB region only. These tests can take longer.
+- MEM no longer processes blocks twice when `mem_blocks` is more than 128 (the default is 256). The second pass made the read-modify-write tests report false errors. `mem_blocks` now sets only the amount of memory to test. A value of 0 now tests all free memory. Before, it launched no work.
 - MEM error totals are 64-bit, so a large error count cannot wrap to 0.
 - MEM `thrds_per_blk` has no effect. Tests 1 to 10 use one thread per 1 MiB block, as they did in practice.
 

@@ -2562,8 +2562,10 @@ Test 11.
 <table class="table table--middle-left">
 <tr><th class="head">Config Key</th> <th class="head">Type</th><th class="head"> Description</th></tr>
 <tr><td>mem_blocks</td><td>Integer</td>
-<td>Number of GPU memory blocks used per test iteration. The default value is
-256.</td></tr>
+<td>Amount of GPU memory to test, in blocks of 1 MiB. Every test checks only
+this memory, not the whole GPU. If the GPU has less free memory, the tests use
+the free memory minus a reserve of 16 MiB. A value of 0 tests all free memory
+and can take a long time on large GPUs. The default value is 256.</td></tr>
 <tr><td>num_passes</td><td>Integer</td>
 <td>Number of passes (repeats) per block in each test. The default value is
 1.</td></tr>
