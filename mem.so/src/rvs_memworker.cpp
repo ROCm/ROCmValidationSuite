@@ -83,8 +83,6 @@ void MemWorker::allocate_small_mem(void)
     HIP_CHECK(hipMalloc((void**)&ptCurrentValue, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
     HIP_CHECK(hipMemset(ptCurrentValue, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 
-    HIP_CHECK(hipMalloc((void**)&ptValueOfSecondRead, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
-    HIP_CHECK(hipMemset(ptValueOfSecondRead, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 }
 
 void MemWorker::free_small_mem(void)
@@ -98,7 +96,6 @@ void MemWorker::free_small_mem(void)
 
     hipFree((void*)ptCurrentValue);
 
-    hipFree((void*)ptValueOfSecondRead);
 }
 #endif
 
@@ -122,10 +119,13 @@ void MemWorker::log_test_result(unsigned int test_idx, int test_result, uint64_t
     std::string test_name = "Test " + std::to_string(test_idx + 1);
     std::string result_str;
 
+    // Logged for both ERROR and FAIL. A test can count miscompares and then
+    // throw; the result line is FAIL, and this line still records the HIP error.
+    if (!reason.empty()) {
+        rvs::lp::Log(prefix + gpu_tag + " " + test_name + " : HIP error: " + reason, rvs::logerror);
+    }
+
     if (test_result == rvs::ACTION_RESULT_ERROR) {
-        if (!reason.empty()) {
-            rvs::lp::Log(prefix + gpu_tag + " " + test_name + " : HIP error: " + reason, rvs::logerror);
-        }
         result_str = "ERROR";
     } else if (test_result == rvs::ACTION_RESULT_FAIL) {
         result_str = "FAIL";
@@ -184,6 +184,7 @@ void MemWorker::run_tests(char* ptr, unsigned int tot_num_blocks)
           err = 0;
           std::string reason;
           int test_result = rvs::ACTION_RESULT_PASS;
+          reset_recorded_errors();
           try {
               (void)hipGetLastError();
               clear_error_count();
@@ -192,15 +193,19 @@ void MemWorker::run_tests(char* ptr, unsigned int tot_num_blocks)
               reason = e.what();
               (void)hipGetLastError();
           }
+          // Helpers such as move_inv_test keep their count in a local and
+          // return it only at the end. error_checking has already added each
+          // miscompare here, so a throw does not drop them.
+          err = recorded_errors();
           gettimeofday(&t1, NULL);
 
           tests_run++;
-          if (!reason.empty()) {
-              test_result = rvs::ACTION_RESULT_ERROR;
-              tests_errored++;
-          } else if (err) {
+          if (err) {
               test_result = rvs::ACTION_RESULT_FAIL;
               tests_failed++;
+          } else if (!reason.empty()) {
+              test_result = rvs::ACTION_RESULT_ERROR;
+              tests_errored++;
           } else {
               tests_passed++;
           }

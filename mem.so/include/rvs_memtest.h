@@ -140,6 +140,8 @@ unsigned int get_random_num(void);
 uint64_t get_random_num_long(void);
 unsigned int error_checking(const std::string& msg, unsigned int blockidx);
 void clear_error_count(void);
+void reset_recorded_errors(void);
+uint64_t recorded_errors(void);
 uint64_t move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2);
 uint64_t modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2);
 void  movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
