@@ -595,6 +595,13 @@ double rvs::hsa::GetCopyTime(bool bidirectional,
     print_hsa_status(__FILE__, __LINE__, __func__,
                    "hsa_amd_profiling_get_async_copy_time(backward)",
                    status);
+
+  // An unpopulated record in either direction would leave only the other
+  // direction's time, overstating bidirectional bandwidth; report untimed.
+  if (async_time_fwd.end == 0 || async_time_rev.end == 0) {
+    return 0;
+  }
+
   double start = std::min(async_time_fwd.start, async_time_rev.start);
   double end = std::max(async_time_fwd.end, async_time_rev.end);
   double copy_time = end - start;

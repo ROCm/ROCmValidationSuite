@@ -1620,7 +1620,7 @@ void test10(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 
     *err += error_checking("test11[Memory stress test]",  0);
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 11: elapsedtime = " 
-      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2.0*n+1)*tot_num_blocks/elapsedtime) + "GB/s ";
+      + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2.0*n+1)*tot_num_blocks*BLOCKSIZE/(elapsedtime*1e6)) + "GB/s ";
     rvs::lp::Log(msg, rvs::logresults);
 
     if(!(*err)) {
