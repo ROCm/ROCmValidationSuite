@@ -49,6 +49,10 @@ std::map<std::pair<uint16_t, uint16_t> , uint16_t> rvs::gpulist::domain_loc_map;
 std::vector<std::string> rvs::gpulist::pci_bdf;
 
 const std::map<uint16_t, std::string> gpu_dev_map = {
+  {0x740f, "MI210"},     // MI210
+  {0x7408, "MI250X"},    // MI250X
+  {0x740c, "MI250X"},    // MI250X/MI250 (MI250 shares the MI250X config)
+  {0x74a0, "MI300A"},    // MI300A
   {0x74a1, "MI300X"},    // MI300X
   {0x74a9, "MI300X-HF"}, // MI300-HF
   {0x74a2, "MI308X"},    // MI308X
