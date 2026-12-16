@@ -1,6 +1,6 @@
 /********************************************************************************
  *
- * Copyright (c) 2018-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (c) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * MIT LICENSE:
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -56,9 +56,10 @@ extern "C" const char* rvs_module_get_description(void) {
 }
 
 extern "C" const char* rvs_module_get_config(void) {
-    return "throttle_temp (float), ramp_interval (int), "\
-            "tolerance (float), max_violations (int), "\
-            "sample_interval (int), log_interval (int)";
+    return "target_temp (float), throttle_temp (float), sample_interval (int), "\
+            "\n\tmatrix_size (int), matrix_size_a/b/c (int), ops_type (string), "\
+            "\n\tdata_type (string), out_data_type (string), compute_type (string), "\
+            "\n\tblas_source (string), hot_calls (int)";
 }
 
 extern "C" const char* rvs_module_get_output(void) {
