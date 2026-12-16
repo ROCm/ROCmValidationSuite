@@ -71,10 +71,54 @@ unsigned int     threadsPerBlock = 256;
 static __thread  unsigned long* ptFailedAdress;
 static __thread  unsigned long* ptExpectedValue;
 static __thread  unsigned long* ptCurrentValue;
-static __thread  unsigned long* ptValueOfSecondRead;
 static __thread  unsigned int*  ptCntOfError;
 
-rvs_memdata   memdata;
+// Miscompares error_checking has already confirmed for the current test.
+// Kept here so a later exception does not drop the count.
+static thread_local uint64_t errors_recorded = 0;
+
+void reset_recorded_errors(void)
+{
+    errors_recorded = 0;
+}
+
+uint64_t recorded_errors(void)
+{
+    return errors_recorded;
+}
+
+thread_local rvs_memdata   memdata;
+
+// Stop counting well below UINT_MAX so that concurrent adds can never wrap
+// the counter back to zero (the stress test can see billions of miscompares).
+#define ERR_COUNT_SATURATION 0x7fffffffu
+
+// Records one miscompare. The count keeps growing past MAX_ERR_RECORD_COUNT so
+// the host sees the true number of errors; only the first ones keep details.
+__device__ inline void record_error(unsigned int* ptErrCount, unsigned long* ptFailedAdress,
+                                    unsigned long* ptExpectedValue, unsigned long* ptCurrentValue,
+                                    unsigned long address, unsigned long expected, unsigned long current)
+{
+    if (*(volatile unsigned int*)ptErrCount >= ERR_COUNT_SATURATION) {
+        return;
+    }
+    unsigned int idx = atomicAdd(ptErrCount, 1u);
+    if (idx < MAX_ERR_RECORD_COUNT) {
+        ptFailedAdress[idx] = address;
+        ptExpectedValue[idx] = expected;
+        ptCurrentValue[idx] = current;
+    }
+}
+
+// Blocks to launch for the chunk that starts at block "first". The test loops
+// step by GRIDSIZE blocks, so a launch must not cover more than the chunk.
+// A larger launch would process the next chunk's blocks twice, and the
+// read-modify-write kernels would then report false errors.
+static inline dim3 launch_blocks(unsigned int first, unsigned int tot_num_blocks)
+{
+    unsigned int left = tot_num_blocks > first ? tot_num_blocks - first : 0;
+    return dim3(left < GRIDSIZE ? left : GRIDSIZE);
+}
 
 void show_progress(std::string msg, unsigned int i, unsigned int tot_num_blocks)	{
     unsigned int num_checked_blocks;
@@ -95,62 +139,45 @@ unsigned int error_checking(const std::string& pmsg, unsigned int blockidx)
     unsigned long host_err_addr[MAX_ERR_RECORD_COUNT];
     unsigned long host_err_expect[MAX_ERR_RECORD_COUNT];
     unsigned long host_err_current[MAX_ERR_RECORD_COUNT];
-    unsigned long host_err_second_read[MAX_ERR_RECORD_COUNT];
     unsigned int  numOfErrors = 0;
-    //unsigned int  i;
     std::string   msg;
     unsigned int  reported_errors;
 
-    
+    HIP_CHECK(hipGetLastError());
     HIP_CHECK(hipMemcpy(&numOfErrors, (void*)ptCntOfError, sizeof(unsigned int), hipMemcpyDeviceToHost));
     if(numOfErrors == 0){ // No point to continue 
        return 0;
     }
+    // Count before the detail copies. Those can throw, and the caller may
+    // not get this return value if a later HIP call throws.
+    errors_recorded += numOfErrors;
     HIP_CHECK(hipMemcpy(&host_err_addr[0], (void*)ptFailedAdress, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(&host_err_expect[0], (void*)ptExpectedValue, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT, hipMemcpyDeviceToHost));
     HIP_CHECK(hipMemcpy(&host_err_current[0], (void*)ptCurrentValue, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT, hipMemcpyDeviceToHost));
-    HIP_CHECK(hipMemcpy(&host_err_second_read[0], (void*)ptValueOfSecondRead, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT, 
-        hipMemcpyDeviceToHost));
+    clear_error_count();
+
     reported_errors = MIN(MAX_ERR_RECORD_COUNT, numOfErrors);
-    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + pmsg + " block id :" + std::to_string(blockidx);
-    rvs::lp::Log(msg, rvs::loginfo);
+    std::string prefix = "[" + memdata.action_name + "] " + MODULE_NAME + " [GPU:: " +
+                         std::to_string(memdata.gpu_idx) + "] ";
 
-    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " Number of errors :" + std::to_string(numOfErrors);
-    rvs::lp::Log(msg, rvs::loginfo);
+    msg = prefix + pmsg + " block id: " + std::to_string(blockidx) + " : " + std::to_string(numOfErrors) +
+          " memory errors detected, details of the first " + std::to_string(reported_errors) + ":";
+    rvs::lp::Log(msg, rvs::logerror);
 
-    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "ERROR: the last : " +  
-              std::to_string(reported_errors) + " : error addresses are: \n";
-    rvs::lp::Log(msg, rvs::loginfo);
-
-    for (int i = 0; i < reported_errors; i++){
-
-            msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " +  
-                std::to_string(host_err_addr[i]) + " \n ";
-            rvs::lp::Log(msg, rvs::loginfo);
-	  }
-
-
-    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "ERROR: the last :" + 
-              std::to_string(reported_errors) + " : error details are : \n";
-    rvs::lp::Log(msg, rvs::loginfo);
-    for (int i =0; i < reported_errors; i++){
-
-          msg = "[" + memdata.action_name + "] " + MODULE_NAME + " "  +  
-                    " ERROR:" + std::to_string(i) + " th error, expected value=0x" +  std::to_string(host_err_expect[i]) +  
-                    "current value=0x" + std::to_string(host_err_current[i]) + "current value=0x" + 
-                    std::to_string(host_err_current[i]) + 
-                    " second_ read=0x " + std::to_string(host_err_second_read[i]) +  "\n \n";
-          rvs::lp::Log(msg, rvs::loginfo);
+    for (unsigned int i = 0; i < reported_errors; i++){
+        std::ostringstream detail;
+        detail << prefix << "error " << i << ": address 0x" << std::hex << host_err_addr[i]
+               << " expected 0x" << host_err_expect[i] << " actual 0x" << host_err_current[i];
+        rvs::lp::Log(detail.str(), rvs::logerror);
     }
-
-
-    (void)hipMemset(ptCntOfError, 0, sizeof(unsigned int));
-    (void)hipMemset((void*)&ptFailedAdress[0], 0, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT);;
-    (void)hipMemset((void*)&ptExpectedValue[0], 0, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT);;
-	(void)hipMemset((void*)&ptCurrentValue[0], 0, sizeof(unsigned long)*MAX_ERR_RECORD_COUNT);;
 
     return numOfErrors;
 
+}
+
+void clear_error_count(void)
+{
+    HIP_CHECK(hipMemset(ptCntOfError, 0, sizeof(unsigned int)));
 }
 
 unsigned int get_random_num(void) {
@@ -181,8 +208,14 @@ uint64_t get_random_num_long(void)
     return ret;
 }
 
+// The kernels for tests 1-10 walk a whole region sequentially. Only one thread
+// per region may do the walk: extra walkers repeat the same work, multiply the
+// error count, and race with each other in the read-modify-write kernels.
 __global__  void kernel_test0_global_write(char* _ptr, char* _end_ptr)
  {
+     if (blockIdx.x != 0 || threadIdx.x != 0) {
+         return;
+     }
      unsigned int* ptr = (unsigned int*)_ptr;
      unsigned int* end_ptr = (unsigned int*)_end_ptr;
      unsigned int* orig_ptr = ptr;
@@ -213,6 +246,9 @@ __global__  void kernel_test0_global_write(char* _ptr, char* _end_ptr)
 
  __global__ void kernel_test0_write(char* _ptr, char* end_ptr)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int* orig_ptr = (unsigned int*) (_ptr + blockIdx.x*BLOCKSIZE);
     unsigned int* ptr = orig_ptr;
 
@@ -248,24 +284,24 @@ __global__  void kernel_test0_global_write(char* _ptr, char* _end_ptr)
 }
 
 __global__ void kernel_test0_global_read(char* _ptr, char* _end_ptr, unsigned int* ptErrCount, unsigned long* ptFailedAdress,
-		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueofSecondRead)
+		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
-    unsigned long* ptr = (unsigned long*)_ptr;
-    unsigned long* end_ptr = (unsigned long*)_end_ptr;
-    unsigned long* orig_ptr = ptr;
+    if (blockIdx.x != 0 || threadIdx.x != 0) {
+        return;
+    }
+    unsigned int* ptr = (unsigned int*)_ptr;
+    unsigned int* end_ptr = (unsigned int*)_end_ptr;
+    unsigned int* orig_ptr = ptr;
     unsigned int pattern = 1;
     unsigned long mask = 4;
 
     if (*ptr != pattern){
-	    if( *ptErrCount < MAX_ERR_RECORD_COUNT) {
-           ptFailedAdress[*ptErrCount] = (unsigned long)ptr;        
-           ptExpectedValue[*ptErrCount] = (unsigned long)pattern;  
-           ptCurrentValue[*ptErrCount++] = (unsigned long)*ptr;   
-	      }
+        record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                     (unsigned long)ptr, (unsigned long)pattern, (unsigned long)*ptr);
     }
 
     while(ptr < end_ptr){
-        ptr = (unsigned long*) ( ((unsigned long)orig_ptr) | mask);
+        ptr = (unsigned int*) ( ((unsigned long)orig_ptr) | mask);
 
         if (ptr == orig_ptr){
 	          mask = mask << 1;
@@ -275,10 +311,9 @@ __global__ void kernel_test0_global_read(char* _ptr, char* _end_ptr, unsigned in
 	      if (ptr >= end_ptr){
 		        break;
 	      }
-	      if( *ptErrCount < MAX_ERR_RECORD_COUNT ) {
-             ptFailedAdress[*ptErrCount] = (unsigned long)ptr;
-             ptExpectedValue[*ptErrCount] = (unsigned long)pattern;
-             ptCurrentValue[*ptErrCount++] = (unsigned long)*ptr;
+	      if (*ptr != pattern){
+            record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                         (unsigned long)ptr, (unsigned long)pattern, (unsigned long)*ptr);
         }
 
 	      pattern = pattern << 1;
@@ -289,8 +324,11 @@ __global__ void kernel_test0_global_read(char* _ptr, char* _end_ptr, unsigned in
 }
 
 __global__ void kernel_test0_read(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned long* ptFailedAdress,
-		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int* orig_ptr = (unsigned int*) (_ptr + blockIdx.x*BLOCKSIZE);;
     unsigned int* ptr = orig_ptr;
 
@@ -305,11 +343,8 @@ __global__ void kernel_test0_read(char* _ptr, char* end_ptr, unsigned int* ptErr
     unsigned long mask = 4;
 
     if (*ptr != pattern){
-	      if( *ptErrCount < MAX_ERR_RECORD_COUNT ) {
-             ptFailedAdress[*ptErrCount] = (unsigned long)ptr;                
-             ptExpectedValue[*ptErrCount] = (unsigned long)pattern;   
-             ptCurrentValue[*ptErrCount++] = (unsigned long)*ptr;   
-        }
+        record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                     (unsigned long)ptr, (unsigned long)pattern, (unsigned long)*ptr);
     }
 
     while(ptr < block_end){
@@ -324,11 +359,8 @@ __global__ void kernel_test0_read(char* _ptr, char* end_ptr, unsigned int* ptErr
 	      }
 
 	      if (*ptr != pattern){
-	          if( *ptErrCount < MAX_ERR_RECORD_COUNT ) {
-                 ptFailedAdress[*ptErrCount] = (unsigned long)ptr;          
-                 ptExpectedValue[*ptErrCount] = (unsigned long)pattern;  
-                 ptCurrentValue[*ptErrCount++] = (unsigned long)*ptr;   
-	          }
+	          record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+	                       (unsigned long)ptr, (unsigned long)pattern, (unsigned long)*ptr);
 	      }
 
 	      pattern = pattern << 1;
@@ -345,7 +377,7 @@ __global__ void kernel_test0_read(char* _ptr, char* end_ptr, unsigned int* ptErr
  *
  **************************************************************************/
 
-void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
+void test0(char* _ptr, unsigned int tot_num_blocks,uint64_t* err)
 {
     unsigned int    i;
     char *ptr = _ptr;
@@ -356,12 +388,13 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
     rvs::lp::Log(msg, rvs::logresults);
 
     //test global address
+    // These two kernels walk the whole buffer with a single thread.
     hipLaunchKernelGGL(kernel_test0_global_write,
-        dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr, end_ptr);
+        dim3(1), dim3(1),  0, 0, ptr, end_ptr);
 
     hipLaunchKernelGGL(kernel_test0_global_read, 
-        dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr, end_ptr, 
-        ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+        dim3(1), dim3(1),  0, 0, ptr, end_ptr, 
+        ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 
     msg = " Test 1 on global address";
     *err = error_checking(msg,  0);
@@ -373,7 +406,7 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
 
             grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test0_write,  
-                dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr + i * BLOCKSIZE, end_ptr); 
+                launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK),  0, 0, ptr + i * BLOCKSIZE, end_ptr); 
 		        show_progress(" Test 1 on writing :", i, tot_num_blocks);
 	      }
 
@@ -383,8 +416,8 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
 	          grid.x= GRIDSIZE;
 
             hipLaunchKernelGGL(kernel_test0_read,
-                dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0, 0, ptr + i * BLOCKSIZE, end_ptr, 
-                ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK),  0, 0, ptr + i * BLOCKSIZE, end_ptr, 
+                ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 
 		        *err += error_checking("Test 1",  i);
 		        show_progress(" Test 1 on reading :", i, tot_num_blocks);
@@ -392,8 +425,10 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
 
     }
 
-    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 1 : PASS";
-    rvs::lp::Log(msg, rvs::logresults);
+    if(!(*err)) {
+      msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 1 : PASS";
+      rvs::lp::Log(msg, rvs::logresults);
+    }
 
     return;
 
@@ -407,6 +442,9 @@ void test0(char* _ptr, unsigned int tot_num_blocks,unsigned int* err)
  ********************************************************************************/
 __global__ void kernel_test1_write(char* _ptr, char* end_ptr, unsigned int* err)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned long* ptr = (unsigned long*) (_ptr + blockIdx.x*BLOCKSIZE);
 
@@ -423,8 +461,11 @@ __global__ void kernel_test1_write(char* _ptr, char* end_ptr, unsigned int* err)
 
 __global__ void 
 kernel_test1_read(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned long* ptFailedAdress,
-		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned long* ptr = (unsigned long*) (_ptr + blockIdx.x*BLOCKSIZE);
 
@@ -434,18 +475,15 @@ kernel_test1_read(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned 
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned long); i++){
 	    if (ptr[i] != (unsigned long)& ptr[i]){
-	       if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                   ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];      
-                   ptExpectedValue[*ptErrCount] = (unsigned long)&ptr[i];   
-                   ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-	       }
+	       record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+	                    (unsigned long)&ptr[i], (unsigned long)&ptr[i], (unsigned long)ptr[i]);
 	    }
     }
 
     return;
 }
 
-void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test1(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int i;
     char*        end_ptr = ptr + tot_num_blocks * BLOCKSIZE;
@@ -459,7 +497,7 @@ void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	    grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test1_write, 
-                     dim3(memdata.blocks), dim3(memdata.threadsPerBlock),  0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                     launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK),  0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                   (ptr + (i * BLOCKSIZE)) , end_ptr, ptCntOfError); 
 
 	    show_progress("Test1 on writing", i, tot_num_blocks);
@@ -470,9 +508,9 @@ void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	    grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test1_read,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                          ptr + (i * BLOCKSIZE), end_ptr, ptCntOfError, 
-                            ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
+                            ptFailedAdress, ptExpectedValue, ptCurrentValue);
 
             *err += error_checking("Test2 checking :: ",  i);
 	    show_progress("\nTest2 on reading", i, tot_num_blocks);
@@ -497,6 +535,9 @@ void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 __global__ void 
 kernel_move_inv_write(char* _ptr, char* end_ptr, unsigned int pattern)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int *ptr = (unsigned int*) (_ptr + blockIdx.x*BLOCKSIZE);
     unsigned int  i;
 
@@ -514,8 +555,11 @@ kernel_move_inv_write(char* _ptr, char* end_ptr, unsigned int pattern)
 
 __global__ void 
 kernel_move_inv_readwrite(char* _ptr, char* end_ptr, unsigned int p1, unsigned int p2, unsigned int* ptErrCount,
-			  unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+			  unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
@@ -525,11 +569,8 @@ kernel_move_inv_readwrite(char* _ptr, char* end_ptr, unsigned int p1, unsigned i
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
 	 if (ptr[i] != p1){
-               if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                     ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                     ptExpectedValue[*ptErrCount] = (unsigned long)p1;   
-                     ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-               }
+               record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                            (unsigned long)&ptr[i], (unsigned long)p1, (unsigned long)ptr[i]);
 	 }
 
 	 ptr[i] = p2;
@@ -541,8 +582,11 @@ kernel_move_inv_readwrite(char* _ptr, char* end_ptr, unsigned int p1, unsigned i
 
 __global__ void 
 kernel_move_inv_read(char* _ptr, char* end_ptr,  unsigned int pattern, unsigned int* ptErrCount,
-		     unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead )
+		     unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue )
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
@@ -552,11 +596,8 @@ kernel_move_inv_read(char* _ptr, char* end_ptr,  unsigned int pattern, unsigned 
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
         if (ptr[i] != pattern){
-            if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                  ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                  ptExpectedValue[*ptErrCount] = (unsigned long)pattern;   
-                  ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-            }
+            record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                         (unsigned long)&ptr[i], (unsigned long)pattern, (unsigned long)ptr[i]);
 	}
     }
 
@@ -564,10 +605,10 @@ kernel_move_inv_read(char* _ptr, char* end_ptr,  unsigned int pattern, unsigned 
 }
 
 
-unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2)
+uint64_t move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2)
 {
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
     char* end_ptr = ptr + tot_num_blocks* BLOCKSIZE;
 
     for (i= 0;i < tot_num_blocks; i+= GRIDSIZE){
@@ -575,7 +616,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_write,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                 ptr + i * BLOCKSIZE, end_ptr,  p1); 
 
         show_progress("move_inv_write", i, tot_num_blocks);
@@ -588,8 +629,8 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_readwrite,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-	                 ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                         launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+	                 ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 
         err += error_checking("Move inv reading and writing to blocks",  i);
         show_progress("move_inv_readwrite", i, tot_num_blocks);
@@ -600,8 +641,8 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_read,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-	                       ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                         launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+	                       ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
         err += error_checking("Move inv reading from blocks",  i);
         show_progress("move_inv_read", i, tot_num_blocks);
     }
@@ -611,7 +652,7 @@ unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int
 }
 
 
-void test2(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test2(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p1 = 0;
     unsigned int p2 = ~p1;
@@ -655,7 +696,7 @@ void test2(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  **************************************************************************/
 
 
-void test3(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test3(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p0=0x80;
     unsigned int p1 = p0 | (p0 << 8) | (p0 << 16) | (p0 << 24);
@@ -695,11 +736,10 @@ void test3(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  *
  *************************************************************************************/
 
-void test4(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test4(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int p1;
     std::string  msg;
-     unsigned int loc_err =0;
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 5 [Moving inversions, random pattern] \n";
     rvs::lp::Log(msg, rvs::logresults);
 
@@ -710,32 +750,14 @@ void test4(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
     }
 
     unsigned int p2 = ~p1;
-    unsigned int iteration = 0;
 
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Random number :: p1" + std::to_string(p1) + " p2 :: " + std::to_string(p2); 
     rvs::lp::Log(msg, rvs::loginfo);
 
-    repeat:
-          loc_err += move_inv_test(ptr, tot_num_blocks, p1, p2);
-          *err += loc_err;
-          if (loc_err == 0 && iteration == 0){
-
-            msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 5 : PASS no errors detected, iterations are zero here";
-            rvs::lp::Log(msg, rvs::logresults);
-	          return;
-          }
-
-          if (iteration < memdata.num_iterations){
-	          iteration++;
-            msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "th repeating test4 because there are" 
-                            + std::to_string(*err) + "errors found in last run\n";
-            rvs::lp::Log(msg, rvs::loginfo);
-	          loc_err = 0;
-	          goto repeat;
-          }
+    *err += move_inv_test(ptr, tot_num_blocks, p1, p2);
 
     if(!(*err)) {
-        msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 5 : PASS";
+        msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 5 : PASS no errors detected, iterations are zero here";
         rvs::lp::Log(msg, rvs::logresults);
     }
 }
@@ -756,6 +778,9 @@ void test4(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 __global__ void kernel_test5_init(char* _ptr, char* end_ptr)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
@@ -799,6 +824,9 @@ __global__ void kernel_test5_init(char* _ptr, char* end_ptr)
 __global__ void 
 kernel_test5_move(char* _ptr, char* end_ptr)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
@@ -827,8 +855,11 @@ kernel_test5_move(char* _ptr, char* end_ptr)
 
 __global__ void 
 kernel_test5_check(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned long* ptFailedAdress,
-		   unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		   unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x*BLOCKSIZE);
 
@@ -838,11 +869,8 @@ kernel_test5_check(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned
 
     for (i=0;i < BLOCKSIZE/sizeof(unsigned int); i+=2){
 	if (ptr[i] != ptr[i+1]){
-            if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                  ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                  ptExpectedValue[*ptErrCount] = (unsigned long)ptr[i + 1];
-                  ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-            }
+            record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                         (unsigned long)&ptr[i], (unsigned long)ptr[i + 1], (unsigned long)ptr[i]);
 	}
     }
 
@@ -862,7 +890,7 @@ kernel_test5_check(char* _ptr, char* end_ptr, unsigned int* ptErrCount, unsigned
  *
  *************************************************************************************/
 
-void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test5(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
     unsigned int i;
@@ -878,7 +906,7 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 	error_checking("Intializing Test 6 ",  i);
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_init,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr);
         show_progress("Test 6[init]", i, tot_num_blocks);
     }
@@ -889,7 +917,7 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_move,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr);
         show_progress("Test 6[move]", i, tot_num_blocks);
     }
@@ -900,8 +928,8 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_test5_check,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-                            ptr + i*BLOCKSIZE, end_ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            ptr + i*BLOCKSIZE, end_ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue);
         *err += error_checking("Test 6 checking complete :: ",  i);
 	      show_progress("Test 6 [check]", i, tot_num_blocks);
     }
@@ -930,6 +958,9 @@ void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 kernel_movinv32_write(char* _ptr, char* end_ptr, unsigned int pattern,
 		unsigned int lb, unsigned int sval, unsigned int offset)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x*BLOCKSIZE);
 
@@ -960,8 +991,11 @@ kernel_movinv32_write(char* _ptr, char* end_ptr, unsigned int pattern,
 __global__ void 
 kernel_movinv32_readwrite(char* _ptr, char* end_ptr, unsigned int pattern,
 			  unsigned int lb, unsigned int sval, unsigned int offset, unsigned int *ptErrCount,
-			  unsigned long *ptFailedAdress, unsigned long *ptExpectedValue, unsigned long *ptCurrentValue, unsigned long *ptValueOfSecondRead)
+			  unsigned long *ptFailedAdress, unsigned long *ptExpectedValue, unsigned long *ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
@@ -974,11 +1008,8 @@ kernel_movinv32_readwrite(char* _ptr, char* end_ptr, unsigned int pattern,
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
 	  if (ptr[i] != pat){
-              if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                   ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                   ptExpectedValue[*ptErrCount] = (unsigned long)pat;
-                   ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-              }
+              record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                           (unsigned long)&ptr[i], (unsigned long)pat, (unsigned long)ptr[i]);
 	  }
 
         ptr[i] = ~pat;
@@ -1002,10 +1033,13 @@ kernel_movinv32_readwrite(char* _ptr, char* end_ptr, unsigned int pattern,
 __global__ void 
 kernel_movinv32_read(char* _ptr, char* end_ptr, unsigned int pattern,
 		     unsigned int lb, unsigned int sval, unsigned int offset, unsigned int * ptErrCount,
-		     unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		     unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
 	      return;
@@ -1016,11 +1050,8 @@ kernel_movinv32_read(char* _ptr, char* end_ptr, unsigned int pattern,
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
         if (ptr[i] != ~pat){
-             if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                   ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                   ptExpectedValue[*ptErrCount] = (unsigned long)~pat;
-                   ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-              }
+             record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                          (unsigned long)&ptr[i], (unsigned long)~pat, (unsigned long)ptr[i]);
         }
 
         k++;
@@ -1038,13 +1069,13 @@ kernel_movinv32_read(char* _ptr, char* end_ptr, unsigned int pattern,
 }
 
 
-int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
+uint64_t movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 	 unsigned int lb, unsigned int sval, unsigned int offset)
 {
 
     char* end_ptr = ptr + tot_num_blocks * BLOCKSIZE;
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
 
     for (i=0;i < tot_num_blocks; i+= GRIDSIZE){
         dim3 grid;
@@ -1052,7 +1083,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
         grid.x= GRIDSIZE;
 
         hipLaunchKernelGGL(kernel_movinv32_write,
-                                   dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                                   launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                           ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset); 
         show_progress("\nTest 7[moving inversion 32 write]", i, tot_num_blocks);
     }
@@ -1062,8 +1093,8 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
       grid.x= GRIDSIZE;
       hipLaunchKernelGGL(kernel_movinv32_readwrite,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-                            ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 
       err += error_checking("Test 7[movinv32], checking for errors :: ",  i);
       show_progress("\nTest7[moving inversion 32 readwrite]", i, tot_num_blocks);
@@ -1074,8 +1105,8 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
        grid.x= GRIDSIZE;
        hipLaunchKernelGGL(kernel_movinv32_read,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-                             ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                             ptr + i*BLOCKSIZE, end_ptr, pattern, lb,sval, offset, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
        err += error_checking("Test 7 [movinv32]",  i);
        show_progress("\nTest 7[moving inversion 32 read]", i, tot_num_blocks);
    }
@@ -1084,7 +1115,7 @@ int movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
 
 }
 
-void test6(char* ptr, unsigned int tot_num_blocks,unsigned int* err)
+void test6(char* ptr, unsigned int tot_num_blocks,uint64_t* err)
 {
     unsigned int i;
     unsigned int pattern;
@@ -1118,6 +1149,9 @@ void test6(char* ptr, unsigned int tot_num_blocks,unsigned int* err)
   __global__ void 
 kernel_test7_write(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* err)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
     unsigned int* start_ptr = (unsigned int*) _start_ptr;
@@ -1137,8 +1171,11 @@ kernel_test7_write(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* er
 
 __global__ void 
 kernel_test7_readwrite(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* ptErrCount,
-		       unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		       unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
     unsigned int* start_ptr = (unsigned int*) _start_ptr;
@@ -1150,11 +1187,8 @@ kernel_test7_readwrite(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
 	 if (ptr[i] != start_ptr[i]){
-               if( *ptErrCount < MAX_ERR_RECORD_COUNT ) {
-                     ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                     ptExpectedValue[*ptErrCount] = (unsigned long)start_ptr[i];
-                     ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-               }
+               record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                            (unsigned long)&ptr[i], (unsigned long)start_ptr[i], (unsigned long)ptr[i]);
 	 }
 
 	 ptr[i] = ~(start_ptr[i]);
@@ -1165,8 +1199,11 @@ kernel_test7_readwrite(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int
 
 __global__ void 
 kernel_test7_read(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* ptErrCount, unsigned long* ptFailedAdress,
-		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		  unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
     unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x  * BLOCKSIZE);
     unsigned int* start_ptr = (unsigned int*) _start_ptr;
@@ -1178,11 +1215,8 @@ kernel_test7_read(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* ptE
 
     for (i = 0;i < BLOCKSIZE/sizeof(unsigned int); i++){
 	      if (ptr[i] != ~(start_ptr[i])){
-                   if( *ptErrCount < MAX_ERR_RECORD_COUNT ) {
-                          ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                          ptExpectedValue[*ptErrCount] = (unsigned long)~start_ptr[i];
-                          ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-                    }
+                   record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                                (unsigned long)&ptr[i], (unsigned long)~start_ptr[i], (unsigned long)ptr[i]);
 	      }
     }
 
@@ -1190,12 +1224,11 @@ kernel_test7_read(char* _ptr, char* end_ptr, char* _start_ptr, unsigned int* ptE
 }
 
 
-void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test7(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
-    unsigned int* host_buf = (unsigned int*)malloc(BLOCKSIZE);
+    std::vector<unsigned int> host_buf(BLOCKSIZE/sizeof(unsigned int));
     unsigned int i;
-    unsigned int iteration = 0;
     std::string   msg;
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 8 [Random number sequence]";
     rvs::lp::Log(msg, rvs::logresults);
@@ -1204,18 +1237,16 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
       	host_buf[i] = get_random_num();
     }
 
-    HIP_CHECK(hipMemcpy(ptr, host_buf, BLOCKSIZE, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(ptr, host_buf.data(), BLOCKSIZE, hipMemcpyHostToDevice));
 
     char* end_ptr = ptr + tot_num_blocks* BLOCKSIZE;
-
-    repeat:
 
         for (i=1;i < tot_num_blocks; i+= GRIDSIZE){
 	        dim3 grid;
 
 	        grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_test7_write,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
 	                                        ptr + i* BLOCKSIZE, end_ptr, ptr, ptCntOfError); 
           show_progress("test8_write", i, tot_num_blocks);
         }
@@ -1226,8 +1257,8 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	        grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_test7_readwrite,
-                            dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-	                            ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead);
+                            launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+	                            ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue);
 	        *err += error_checking("test8_readwrite",  i);
           show_progress("test8_readwrite", i, tot_num_blocks);
         }
@@ -1238,29 +1269,15 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
 	          grid.x= GRIDSIZE;
             hipLaunchKernelGGL(kernel_test7_read,
-                                 dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-	                               ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                                 launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+	                               ptr + i*BLOCKSIZE, end_ptr, ptr, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 	          *err += error_checking("test8_read",  i);
             show_progress("test8_read", i, tot_num_blocks); 
         }
 
 
-        if (*err == 0 && iteration == 0){
+        if (*err == 0){
             msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 8 : PASS no errors detected, iterations are zero here";
-            rvs::lp::Log(msg, rvs::logresults);
-	          return;
-        }
-
-        if (iteration <  memdata.num_iterations){
-            msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "repeating Test 8 because there are" + std::to_string(*err) + " errors found in last run";
-            rvs::lp::Log(msg, rvs::loginfo);
-	          iteration++;
-	          *err = 0;;
-	          goto repeat;
-        }
-
-        if(!(*err)) {
-            msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 8 : PASS";
             rvs::lp::Log(msg, rvs::logresults);
         }
 }
@@ -1277,8 +1294,11 @@ void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 __global__ void 
 kernel_modtest_write(char* _ptr, char* end_ptr, unsigned int offset, unsigned int p1, unsigned int p2)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
        return;
@@ -1300,10 +1320,13 @@ kernel_modtest_write(char* _ptr, char* end_ptr, unsigned int offset, unsigned in
 
 __global__ void 
 kernel_modtest_read(char* _ptr, char* end_ptr, unsigned int offset, unsigned int p1, unsigned int* ptErrCount,
-		    unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+		    unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
+    if (threadIdx.x != 0) {
+        return;
+    }
     unsigned int i;
-    unsigned int* ptr = (unsigned int*) (_ptr + hipBlockDim_x * BLOCKSIZE);
+    unsigned int* ptr = (unsigned int*) (_ptr + blockIdx.x * BLOCKSIZE);
 
     if (ptr >= (unsigned int*) end_ptr) {
 	      return;
@@ -1311,30 +1334,27 @@ kernel_modtest_read(char* _ptr, char* end_ptr, unsigned int offset, unsigned int
 
     for (i = offset;i < BLOCKSIZE/sizeof(unsigned int); i+=MOD_SZ){
        if (ptr[i] !=p1){
-            if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                   ptFailedAdress[*ptErrCount] = (unsigned long)&ptr[i];        
-                   ptExpectedValue[*ptErrCount] = (unsigned long)p1;
-                   ptCurrentValue[*ptErrCount++] = (unsigned long)ptr[i];   
-            }
+            record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                         (unsigned long)&ptr[i], (unsigned long)p1, (unsigned long)ptr[i]);
        }
     }
 
     return;
 }
 
-unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2)
+uint64_t modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2)
 {
 
     char* end_ptr = ptr + tot_num_blocks* BLOCKSIZE;
     unsigned int i;
-    unsigned int err = 0;
+    uint64_t err = 0;
 
     for (i= 0;i < tot_num_blocks; i+= GRIDSIZE){
           dim3 grid;
 
           grid.x= GRIDSIZE;
           hipLaunchKernelGGL(kernel_modtest_write,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                          ptr + i*BLOCKSIZE, end_ptr, offset, p1, p2); 
           show_progress("test9[mod test, write]", i, tot_num_blocks);
     }
@@ -1344,8 +1364,8 @@ unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset
 
          grid.x= GRIDSIZE;
          hipLaunchKernelGGL(kernel_modtest_read,
-                         dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-                         ptr + i*BLOCKSIZE, end_ptr, offset, p1, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                         launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                         ptr + i*BLOCKSIZE, end_ptr, offset, p1, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
          err += error_checking("test9[mod test, read", i);
          show_progress("test9[mod test, read]", i, tot_num_blocks);
     }
@@ -1354,10 +1374,9 @@ unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset
 
 }
 
-void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
+void test8(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     unsigned int i;
-    unsigned int iteration = 0;
     unsigned int p1;
     std::string msg;
 
@@ -1374,29 +1393,12 @@ void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
 
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + " Pattern  p1 " + std::to_string(p1) + "pattern  p2 " + std::to_string(p2);
     rvs::lp::Log(msg, rvs::loginfo);
- repeat:
     for (i = 0;i < MOD_SZ; i++){
 	    *err += modtest(ptr, tot_num_blocks,i, p1, p2);
     }
-    if (*err == 0 && iteration == 0){
+    if (*err == 0){
 	    msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 9 : PASS \n" +
 		    "no errors detected, iterations are zero here";
-       rvs::lp::Log(msg, rvs::logresults);
-	      return;
-    }
-    if (iteration < memdata.num_iterations){
-
-        msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + std::to_string(iteration) + 
-          "th repeating Test 9 because there are " + std::to_string(*err) + "errors found in last run, p1= " 
-          + std::to_string(p1) + " p2= " + std::to_string(p2) + "\n";
-        rvs::lp::Log(msg, rvs::loginfo);
-
-	      iteration++;
-	      *err = 0;
-	      goto repeat;
-    }
-    if(!(*err)) {
-       msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 9 : PASS";
        rvs::lp::Log(msg, rvs::logresults);
     }
 }
@@ -1411,7 +1413,7 @@ void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err)
  *
  **********************************************************************************/
 
-void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
+void test9(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
 
     unsigned int p1 = 0;
@@ -1429,7 +1431,7 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
         grid.x= GRIDSIZE;
         hipLaunchKernelGGL(kernel_move_inv_write,
-                               dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                               launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
                                ptr + i*BLOCKSIZE, end_ptr, p1); 
         show_progress("test 10[bit fade test, write]: ", i, tot_num_blocks);
     }
@@ -1442,8 +1444,8 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
              grid.x= GRIDSIZE;
              hipLaunchKernelGGL(kernel_move_inv_readwrite,
-                               dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-                               ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                               launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+                               ptr + i*BLOCKSIZE, end_ptr, p1, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 	    *err += error_checking("test 10[bit fade test, readwrite] :",  i);
             show_progress("test 10[bit fade test, readwrite] : ", i, tot_num_blocks);
     }
@@ -1456,8 +1458,8 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
            grid.x= GRIDSIZE;
 
             hipLaunchKernelGGL(kernel_move_inv_read,
-                                 dim3(memdata.blocks), dim3(memdata.threadsPerBlock), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
-	                          ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                                 launch_blocks(i, tot_num_blocks), dim3(WALK_THREADS_PER_BLOCK), 0/*dynamic shared*/, 0/*stream*/,     /* launch config*/
+	                          ptr + i*BLOCKSIZE, end_ptr, p2, ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 	    *err += error_checking("test 10[bit fade test, read] : ",  i);
             show_progress("test 10[bit fade test, read] : ", i, tot_num_blocks);
     }
@@ -1484,18 +1486,19 @@ void test9(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
  */
 
 __global__ void  
-test10_kernel_write(char* ptr, int memsize, TYPE p1)
+test10_kernel_write(char* ptr, size_t memsize, TYPE p1)
 {
-    int i;
-    int avenumber = memsize/(hipGridDim_x * hipGridDim_y);
+    // size_t: the tested memory can be larger than 2 GiB.
+    size_t i;
+    size_t avenumber = memsize/(hipGridDim_x * hipGridDim_y);
     TYPE* mybuf = (TYPE*)(ptr + blockIdx.x* avenumber);
-    int n = avenumber/(hipBlockDim_x * sizeof(TYPE));
+    size_t n = avenumber/(hipBlockDim_x * sizeof(TYPE));
 
     for(i=0;i < n;i++){
-        int index = i* hipBlockDim_x + threadIdx.x;
+        size_t index = i* hipBlockDim_x + threadIdx.x;
         mybuf[index]= p1;
     }
-    int index = n * hipBlockDim_x + threadIdx.x;
+    size_t index = n * hipBlockDim_x + threadIdx.x;
     if (index*sizeof(TYPE) < avenumber){
         mybuf[index] = p1;
     }
@@ -1504,41 +1507,35 @@ test10_kernel_write(char* ptr, int memsize, TYPE p1)
 }
 
 __global__ void  
-test10_kernel_readwrite(char* ptr, int memsize, TYPE p1, TYPE p2,  unsigned int* ptErrCount,
-					unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue, unsigned long* ptValueOfSecondRead)
+test10_kernel_readwrite(char* ptr, size_t memsize, TYPE p1, TYPE p2,  unsigned int* ptErrCount,
+					unsigned long* ptFailedAdress, unsigned long* ptExpectedValue, unsigned long* ptCurrentValue)
 {
-    int   avenumber   = memsize/(gridDim.x*gridDim.y);
+    size_t avenumber  = memsize/(gridDim.x*gridDim.y);
     TYPE* mybuf       = (TYPE*)(ptr +  blockIdx.x * avenumber);
-    int   n           = avenumber/( blockDim.x * sizeof(TYPE));
+    size_t n          = avenumber/( blockDim.x * sizeof(TYPE));
     TYPE  localp;
-    int   i;
+    size_t i;
 
     for(i=0; i < n; i++ ){
-        int index = i * blockDim.x  + threadIdx.x;
+        size_t index = i * blockDim.x  + threadIdx.x;
 
         localp = mybuf[index];
         if (localp != p1){
-            if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                  ptFailedAdress[*ptErrCount] = (unsigned long)&mybuf[index];
-                  ptExpectedValue[*ptErrCount] = (unsigned long)p1;
-                  ptCurrentValue[*ptErrCount++] = (unsigned long)localp;
-             }
+            record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                         (unsigned long)&mybuf[index], (unsigned long)p1, (unsigned long)localp);
         }
 
 	mybuf[index] = p2;
     }
 
-    int index = n * blockDim.x + threadIdx.x;
+    size_t index = n * blockDim.x + threadIdx.x;
 
     if (index*sizeof(TYPE) < avenumber){
 	      localp = mybuf[index];
 
 	      if (localp!= p1){
-                  if((*ptErrCount >= 0) && (*ptErrCount < MAX_ERR_RECORD_COUNT)) {
-                        ptFailedAdress[*ptErrCount] = (unsigned long)&mybuf[index];
-                        ptExpectedValue[*ptErrCount] = (unsigned long)p1;
-                        ptCurrentValue[*ptErrCount++] = (unsigned long)localp;
-                  }
+                  record_error(ptErrCount, ptFailedAdress, ptExpectedValue, ptCurrentValue,
+                               (unsigned long)&mybuf[index], (unsigned long)p1, (unsigned long)localp);
 	      }
 	      mybuf[index] = p2;
     }
@@ -1546,7 +1543,25 @@ test10_kernel_readwrite(char* ptr, int memsize, TYPE p1, TYPE p2,  unsigned int*
     return;
 }
 
-void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
+// Frees whichever Test 11 handles were created if a later HIP call throws.
+struct test11_handles {
+    hipStream_t stream = nullptr;
+    hipEvent_t start = nullptr;
+    hipEvent_t stop = nullptr;
+    ~test11_handles() {
+        if (stop) {
+            (void)hipEventDestroy(stop);
+        }
+        if (start) {
+            (void)hipEventDestroy(start);
+        }
+        if (stream) {
+            (void)hipStreamDestroy(stream);
+        }
+    }
+};
+
+void test10(char* ptr, unsigned int tot_num_blocks, uint64_t* err)
 {
     TYPE    p1;
     std::string msg;;
@@ -1562,16 +1577,15 @@ void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
     TYPE p2 = ~p1;
 
-    hipStream_t stream;
-    hipEvent_t start, stop;
+    test11_handles h;
 
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + " Test 11 with pattern :" + std::to_string(p1);
     rvs::lp::Log(msg, rvs::loginfo);
 
 
-    HIP_CHECK(hipStreamCreate(&stream));
-    HIP_CHECK(hipEventCreate(&start));
-    HIP_CHECK(hipEventCreate(&stop));
+    HIP_CHECK(hipStreamCreate(&h.stream));
+    HIP_CHECK(hipEventCreate(&h.start));
+    HIP_CHECK(hipEventCreate(&h.stop));
 
     int n = memdata.num_iterations;
     float elapsedtime;
@@ -1582,34 +1596,32 @@ void test10(char* ptr, unsigned int tot_num_blocks, unsigned int *err)
 
     dim3 gridDim(STRESS_GRIDSIZE);
     dim3 blockDim(STRESS_BLOCKSIZE);
-    HIP_CHECK(hipEventRecord(start, stream));
+    HIP_CHECK(hipEventRecord(h.start, h.stream));
+
+    const size_t mem_bytes = static_cast<size_t>(tot_num_blocks) * BLOCKSIZE;
 
     hipLaunchKernelGGL(test10_kernel_write,
-                         gridDim, blockDim, 0/*dynamic shared*/, stream,     /* launch config*/
-                          ptr, tot_num_blocks*BLOCKSIZE, p1); 
+                         gridDim, blockDim, 0/*dynamic shared*/, h.stream,     /* launch config*/
+                          ptr, mem_bytes, p1); 
 
     for(unsigned long i =0;i < n ;i ++){
         hipLaunchKernelGGL(test10_kernel_readwrite,
-                                gridDim, blockDim, 0/*dynamic shared*/, stream,     /* launch config*/
-	                        ptr, tot_num_blocks*BLOCKSIZE, p1, p2,
-			        ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue, ptValueOfSecondRead); 
+                                gridDim, blockDim, 0/*dynamic shared*/, h.stream,     /* launch config*/
+	                        ptr, mem_bytes, p1, p2,
+			        ptCntOfError, ptFailedAdress, ptExpectedValue, ptCurrentValue); 
 	        p1 = ~p1;
 	        p2 = ~p2;
     }
 
-    (void)hipEventRecord(stop, stream);
-    (void)hipEventSynchronize(stop);
+    (void)hipEventRecord(h.stop, h.stream);
+    (void)hipEventSynchronize(h.stop);
+
+    (void)hipEventElapsedTime(&elapsedtime, h.start, h.stop);
 
     *err += error_checking("test11[Memory stress test]",  0);
-    (void)hipEventElapsedTime(&elapsedtime, start, stop);
     msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 11: elapsedtime = " 
       + std::to_string(elapsedtime) + " bandwidth = " + std::to_string((2.0*n+1)*tot_num_blocks*BLOCKSIZE/(elapsedtime*1e6)) + "GB/s ";
     rvs::lp::Log(msg, rvs::logresults);
-
-    (void)hipEventDestroy(start);
-    (void)hipEventDestroy(stop);
-
-    (void)hipStreamDestroy(stream);
 
     if(!(*err)) {
        msg = "[" + memdata.action_name + "] " + MODULE_NAME + " " + "Test 11 : PASS ";
@@ -1632,8 +1644,6 @@ void allocate_small_mem(void)
     HIP_CHECK(hipMalloc((void**)&ptCurrentValue, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
     HIP_CHECK(hipMemset(ptCurrentValue, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 
-    HIP_CHECK(hipMalloc((void**)&ptValueOfSecondRead, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
-    HIP_CHECK(hipMemset(ptValueOfSecondRead, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 }
 
 void free_small_mem(void)
@@ -1650,6 +1660,4 @@ void free_small_mem(void)
     (void)hipFree((void*)ptCurrentValue);
     ptCurrentValue = nullptr;
 
-    (void)hipFree((void*)ptValueOfSecondRead);
-    ptValueOfSecondRead = nullptr;
 }

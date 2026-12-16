@@ -91,13 +91,6 @@
     printf("%sPASSED!%s\n", KGRN, KNRM);                                                           \
     exit(0);
 
-#define failed(...)                                                                                \
-    printf("%serror: ", KRED);                                                                     \
-    printf(__VA_ARGS__);                                                                           \
-    printf("\n");                                                                                  \
-    printf("error: TEST FAILED\n%s", KNRM);                                                        \
-    abort();
-
 #define warn(...)                                                                                  \
     printf("%swarn: ", KYEL);                                                                      \
     printf(__VA_ARGS__);                                                                           \
@@ -109,11 +102,14 @@
 #define GRIDSIZE 128
 #define STRESS_GRIDSIZE (1024*32)
 #define STRESS_BLOCKSIZE 64
+// Tests 1-10 walk each 1 MiB block with one thread, so they launch one thread per block.
+// The thrds_per_blk key does not change this launch.
+#define WALK_THREADS_PER_BLOCK 1
 
 
 //================== Structure ===============================
 
-typedef  void (*test_func_t)(char* , unsigned int, unsigned int* );
+typedef  void (*test_func_t)(char* , unsigned int, uint64_t* );
 
 typedef struct rvs_memtest_s{
     test_func_t func;
@@ -143,23 +139,26 @@ void  allocate_small_mem(void);
 unsigned int get_random_num(void);
 uint64_t get_random_num_long(void);
 unsigned int error_checking(const std::string& msg, unsigned int blockidx);
-unsigned int  move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2);
-unsigned int modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2);
+void clear_error_count(void);
+void reset_recorded_errors(void);
+uint64_t recorded_errors(void);
+uint64_t move_inv_test(char* ptr, unsigned int tot_num_blocks, unsigned int p1, unsigned p2);
+uint64_t modtest(char* ptr, unsigned int tot_num_blocks, unsigned int offset, unsigned int p1, unsigned int p2);
 void  movinv32(char* ptr, unsigned int tot_num_blocks, unsigned int pattern,
                           unsigned int lb, unsigned int sval, unsigned int offset, unsigned int p1, unsigned int p2);
 
 //================== Function prototypes ===============================
-void test0(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test1(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test2(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test3(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test4(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test5(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test6(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test7(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test8(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test9(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
-void test10(char* ptr, unsigned int tot_num_blocks, unsigned int* err);
+void test0(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test1(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test2(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test3(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test4(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test5(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test6(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test7(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test8(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test9(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
+void test10(char* ptr, unsigned int tot_num_blocks, uint64_t* err);
 
 void rvs_memtest();
 void run_tests(char* ptr, unsigned int tot_num_blocks);

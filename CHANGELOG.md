@@ -22,6 +22,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 - Platform auto-detection for MI210, MI250, MI250X and MI300A with `-m`.
 - IET invalid power value and false pass on GPU partitions without power reporting.
 - IET and pulse MCM die type mismatch when `device` or `device_index` selects a subset.
+- MEM now reports PASS, FAIL or ERROR per test and per GPU, runs all enabled tests, and fails the action when memory errors are detected.
 
 ## RVS 1.7.0
 

@@ -40,7 +40,7 @@ using std::string;
 
 extern void allocate_small_mem(void);
 bool MemWorker::bjson = false;
-extern rvs_memdata   memdata;
+extern thread_local rvs_memdata   memdata;
  
 
 MemWorker::MemWorker() {}
@@ -83,8 +83,6 @@ void MemWorker::allocate_small_mem(void)
     HIP_CHECK(hipMalloc((void**)&ptCurrentValue, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
     HIP_CHECK(hipMemset(ptCurrentValue, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 
-    HIP_CHECK(hipMalloc((void**)&ptValueOfSecondRead, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
-    HIP_CHECK(hipMemset(ptValueOfSecondRead, 0, sizeof(unsigned long) * MAX_ERR_RECORD_COUNT));
 }
 
 void MemWorker::free_small_mem(void)
@@ -98,7 +96,6 @@ void MemWorker::free_small_mem(void)
 
     hipFree((void*)ptCurrentValue);
 
-    hipFree((void*)ptValueOfSecondRead);
 }
 #endif
 
@@ -114,55 +111,155 @@ void MemWorker::Initialization(void)
     memdata.num_iterations = num_iterations;
 }
  
+void MemWorker::log_test_result(unsigned int test_idx, int test_result, uint64_t num_errors,
+                                const std::string& reason, const std::string& time_taken)
+{
+    std::string prefix = "[" + action_name + "] " + MODULE_NAME + " ";
+    std::string gpu_tag = "[GPU:: " + std::to_string(gpu_id) + "]";
+    std::string test_name = "Test " + std::to_string(test_idx + 1);
+    std::string result_str;
+
+    // Logged for both ERROR and FAIL. A test can count miscompares and then
+    // throw; the result line is FAIL, and this line still records the HIP error.
+    if (!reason.empty()) {
+        rvs::lp::Log(prefix + gpu_tag + " " + test_name + " : HIP error: " + reason, rvs::logerror);
+    }
+
+    if (test_result == rvs::ACTION_RESULT_ERROR) {
+        result_str = "ERROR";
+    } else if (test_result == rvs::ACTION_RESULT_FAIL) {
+        result_str = "FAIL";
+    } else {
+        result_str = "PASS";
+    }
+
+    rvs::lp::Log(prefix + test_name + " : " + result_str + " " + gpu_tag +
+                 " memory errors: " + std::to_string(num_errors), rvs::logresults);
+
+    if (bjson) {
+        std::string tname{rvs_memtests[test_idx].desc};
+        tname = tname.substr(tname.find('[')+1, tname.find(']') - tname.find('[')-1);
+        std::string passed = test_result == rvs::ACTION_RESULT_PASS ? "true" : "false";
+        log_to_json(rvs::logresults, "Test", tname, "Time Taken", time_taken,
+                    "errors", std::to_string(num_errors), "pass", passed);
+    }
+}
+
+void MemWorker::log_summary(unsigned int tests_run, unsigned int tests_passed,
+                            unsigned int tests_failed, unsigned int tests_errored)
+{
+    std::string result_str = (result == rvs::ACTION_RESULT_FAIL) ? "FAIL" :
+                             (result == rvs::ACTION_RESULT_ERROR) ? "ERROR" : "PASS";
+
+    // A passing summary must not contain "fail": log parsers match it case-insensitively.
+    std::string msg = "[" + action_name + "] " + MODULE_NAME + " [GPU:: " + std::to_string(gpu_id) +
+                      "] Memory tests : " + result_str + " (tests run: " + std::to_string(tests_run) +
+                      ", passed: " + std::to_string(tests_passed);
+    if (tests_failed) {
+        msg += ", FAIL: " + std::to_string(tests_failed);
+    }
+    if (tests_errored) {
+        msg += ", ERROR: " + std::to_string(tests_errored);
+    }
+    msg += ")";
+    rvs::lp::Log(msg, rvs::logresults);
+}
+
 void MemWorker::run_tests(char* ptr, unsigned int tot_num_blocks)
 {
     struct timeval  t0, t1;
     unsigned int i;
-    unsigned int err;
+    uint64_t err;
+    unsigned int tests_run = 0;
+    unsigned int tests_passed = 0;
+    unsigned int tests_failed = 0;
+    unsigned int tests_errored = 0;
     std::string msg;
     rvs::action_result_t action_result;
-
-    Initialization();
 
     for (i = 0; i < DIM(rvs_memtests); i++){
           if (!rvs_memtests[i].enabled)
             continue;
           gettimeofday(&t0, NULL);
-	  err = 0;
-          rvs_memtests[i].func(ptr, tot_num_blocks, &err);
+          err = 0;
+          std::string reason;
+          int test_result = rvs::ACTION_RESULT_PASS;
+          reset_recorded_errors();
+          try {
+              (void)hipGetLastError();
+              clear_error_count();
+              rvs_memtests[i].func(ptr, tot_num_blocks, &err);
+          } catch (const std::exception& e) {
+              reason = e.what();
+              (void)hipGetLastError();
+          }
+          // Helpers such as move_inv_test keep their count in a local and
+          // return it only at the end. error_checking has already added each
+          // miscompare here, so a throw does not drop them.
+          err = recorded_errors();
           gettimeofday(&t1, NULL);
-	  std::string tdiff_str = std::to_string(TDIFF(t1, t0));
+
+          tests_run++;
+          if (err) {
+              test_result = rvs::ACTION_RESULT_FAIL;
+              tests_failed++;
+          } else if (!reason.empty()) {
+              test_result = rvs::ACTION_RESULT_ERROR;
+              tests_errored++;
+          } else {
+              tests_passed++;
+          }
+          std::string tdiff_str = std::to_string(TDIFF(t1, t0));
+          log_test_result(i, test_result, err, reason, tdiff_str);
+
           msg = "[" + action_name + "] " + MODULE_NAME + " " +
                    std::to_string(gpu_id) + " To run memtest time taken: " +tdiff_str + " seconds with " + std::to_string(i) + " passes ";
           rvs::lp::Log(msg, rvs::loginfo);
-	  if (bjson){
-		  std::string tname{rvs_memtests[i].desc};
-		  tname = tname.substr(tname.find('[')+1, tname.find(']') - tname.find('[')-1);
-		  std::string passed = err == 0 ? "true" : "false";
-		  log_to_json(rvs::logresults, "Test", tname, "Time Taken", tdiff_str, "errors",std::to_string(err), "pass", passed);
-	  }
      }//for
 
      msg = "[" + action_name + "] " + MODULE_NAME + " " +
-                   std::to_string(gpu_id) + " " + " Memory tests : " + std::to_string(i) + " tests complete \n";
+                   std::to_string(gpu_id) + " " + " Memory tests : " + std::to_string(tests_run) + " tests complete \n";
      rvs::lp::Log(msg, rvs::loginfo);
-     
+
+     if (tests_failed) {
+         result = rvs::ACTION_RESULT_FAIL;
+     } else if (tests_errored) {
+         result = rvs::ACTION_RESULT_ERROR;
+     }
+     log_summary(tests_run, tests_passed, tests_failed, tests_errored);
 
       action_result.state = rvs::actionstate::ACTION_RUNNING;
-      action_result.status = rvs::actionstatus::ACTION_SUCCESS;
+      action_result.status = (result == rvs::ACTION_RESULT_PASS) ?
+          rvs::actionstatus::ACTION_SUCCESS : rvs::actionstatus::ACTION_FAILED;
       action_result.output = msg.c_str();
       action.action_callback(&action_result);
 }
 
+void MemWorker::release_memory(char* ptr)
+{
+    if (useMappedMemory) {
+        if (mappedHostPtr) {
+            (void)hipHostFree(mappedHostPtr);
+        }
+        mappedHostPtr = nullptr;
+    } else if (ptr) {
+        (void)hipFree(ptr);
+    }
+
+    free_small_mem();
+}
+
 
 /**
- * @brief performs the stress test on the given GPU
+ * @brief selects the GPU and allocates the memory under test
+ * @param ptr set to the device memory to test
+ * @param tot_num_blocks set to the number of BLOCKSIZE blocks in ptr
+ *
+ * Throws on any HIP failure or when there is not enough free memory.
  */
-void MemWorker::run() {
-    unsigned int    tot_num_blocks;
+void MemWorker::setup_memory(char*& ptr, unsigned int& tot_num_blocks) {
     unsigned long   totmem;
     hipDeviceProp_t props;
-    char*           ptr = NULL;
     string          err_description;
     string          msg;
     size_t          free;
@@ -221,7 +318,9 @@ void MemWorker::run() {
     } 
     allocate_small_mem();
 
-    tot_num_blocks = MIN(tot_num_blocks, free/BLOCKSIZE - MEM_NUM_SAVE_BLOCKS);
+    unsigned long free_blocks = free/BLOCKSIZE;
+    free_blocks = (free_blocks > MEM_NUM_SAVE_BLOCKS) ? free_blocks - MEM_NUM_SAVE_BLOCKS : 0;
+    tot_num_blocks = MIN(tot_num_blocks, free_blocks);
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " " + "Total Num of blocks " + " " +
@@ -229,72 +328,80 @@ void MemWorker::run() {
 
     rvs::lp::Log(msg, rvs::logtrace);
 
-    do{
-        tot_num_blocks -= MEM_NUM_SAVE_BLOCKS ; //magic number 16 MB
+    if (tot_num_blocks <= MEM_NUM_SAVE_BLOCKS){
+        throw std::runtime_error("not enough free memory to run the tests: " +
+                                 std::to_string(tot_num_blocks) + " blocks of " +
+                                 std::to_string(BLOCKSIZE) + " bytes available");
+    }
+    // The reserve is taken twice: once from the free memory above, and once
+    // here. When free memory is the limit, 2 * MEM_NUM_SAVE_BLOCKS (32 MiB)
+    // stays unused. This was always the case, so it is kept unchanged.
+    tot_num_blocks -= MEM_NUM_SAVE_BLOCKS ; //magic number 16 MB
 
-        if (tot_num_blocks <= 0){
-            msg = "[" + action_name + "] " + MODULE_NAME + " " +
-                           std::to_string(gpu_id) + " " + " Total Number of blocks is zero, cant allocate memory" + " " +
-                           std::to_string(tot_num_blocks); 
+    msg = "[" + action_name + "] " + MODULE_NAME + " " +
+                        std::to_string(gpu_id) + " " + "Use mapped memory  " + " " +
+                        std::to_string(useMappedMemory) + " Block Size: " +  std::to_string(BLOCKSIZE); 
 
-            rvs::lp::Log(msg, rvs::logtrace);
-            free_small_mem();
-            return; 
+    rvs::lp::Log(msg, rvs::loginfo);
 
-        }
+    // 64-bit: 4096 blocks (4 GiB) or more does not fit in 32 bits.
+    size_t alloc_size = static_cast<size_t>(tot_num_blocks) * BLOCKSIZE;
 
+    msg = "[" + action_name + "] " + MODULE_NAME + " " +
+                        std::to_string(gpu_id) + " " + "Memory to be allocated: " + std::to_string(alloc_size); 
 
-         msg = "[" + action_name + "] " + MODULE_NAME + " " +
-                             std::to_string(gpu_id) + " " + "Use mapped memory  " + " " +
-                             std::to_string(useMappedMemory) + " Block Size: " +  std::to_string(BLOCKSIZE); 
+    rvs::lp::Log(msg, rvs::loginfo);
 
-         rvs::lp::Log(msg, rvs::loginfo);
+    if(useMappedMemory == true) {
+        //create HIP mapped memory
+        HIP_CHECK(hipHostMalloc((void**)&mappedHostPtr, alloc_size, hipHostMallocWriteCombined | hipHostMallocMapped));
 
-         unsigned int alloc_size =  tot_num_blocks* BLOCKSIZE;
-
-         if(useMappedMemory == true) {
-
-           msg = "[" + action_name + "] " + MODULE_NAME + " " +
-                             std::to_string(gpu_id) + " " + "Memory to be allocated: " + std::to_string(alloc_size); 
-
-           rvs::lp::Log(msg, rvs::loginfo);
-
-            //create HIP mapped memory
-            HIP_CHECK(hipHostMalloc((void**)&mappedHostPtr, alloc_size, hipHostMallocWriteCombined | hipHostMallocMapped));
-
-            HIP_CHECK(hipHostGetDevicePointer((void**)&ptr, mappedHostPtr, 0));
-
-        }
-        else
-        {
-
-             msg = "[" + action_name + "] " + MODULE_NAME + " " +
-                             std::to_string(gpu_id) + " " + "Memory to be allocated: " + std::to_string(alloc_size); 
-
-             rvs::lp::Log(msg, rvs::loginfo);
-
-             HIP_CHECK(hipMalloc((void**)&ptr, alloc_size));
-        }
-
-    }while(hipGetLastError() != hipSuccess);
-
+        HIP_CHECK(hipHostGetDevicePointer((void**)&ptr, mappedHostPtr, 0));
+    } else {
+        HIP_CHECK(hipMalloc((void**)&ptr, alloc_size));
+    }
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " + std::to_string(gpu_id) + " " + "Starting running tests " + " " + 
                   "Total Num of blocks " + std::to_string(tot_num_blocks);
 
     rvs::lp::Log(msg, rvs::logtrace);
+}
 
-    run_tests(ptr, tot_num_blocks);
+/**
+ * @brief performs the memory tests on the given GPU
+ *
+ * Every enabled test runs even if an earlier one fails. A setup failure
+ * marks every enabled test as ERROR for this GPU.
+ */
+void MemWorker::run() {
+    char*           ptr = nullptr;
+    unsigned int    tot_num_blocks = 0;
 
-    if (useMappedMemory) {
-        (void)hipHostFree(mappedHostPtr);
-        mappedHostPtr = nullptr;
-    } else {
-        (void)hipFree(ptr);
-        ptr = nullptr;
+    result = rvs::ACTION_RESULT_PASS;
+    mappedHostPtr = nullptr;
+    Initialization();
+
+    try {
+        setup_memory(ptr, tot_num_blocks);
+    } catch (const std::exception& e) {
+        unsigned int tests_errored = 0;
+
+        rvs::lp::Log("[" + action_name + "] " + MODULE_NAME + " [GPU:: " + std::to_string(gpu_id) +
+                     "] memory test setup error: " + e.what(), rvs::logerror);
+        for (unsigned int i = 0; i < DIM(rvs_memtests); i++) {
+            if (!rvs_memtests[i].enabled)
+                continue;
+            log_test_result(i, rvs::ACTION_RESULT_ERROR, 0, "", "0");
+            tests_errored++;
+        }
+        result = rvs::ACTION_RESULT_ERROR;
+        log_summary(0, 0, 0, tests_errored);
+        release_memory(ptr);
+        return;
     }
 
-    free_small_mem();
+    run_tests(ptr, tot_num_blocks);
+    release_memory(ptr);
 }
 
 
