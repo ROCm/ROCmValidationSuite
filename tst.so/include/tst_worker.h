@@ -1,6 +1,6 @@
 /********************************************************************************
  *
- * Copyright (c) 2018-2023 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (c) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * MIT LICENSE:
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -27,8 +27,7 @@
 
 #include <string>
 #include <memory>
-#include <mutex>
-#include <condition_variable>
+#include <atomic>
 #include "include/rvsthreadbase.h"
 #include "include/rvs_blas.h"
 #include "include/rvs_util.h"
@@ -146,6 +145,14 @@ class TSTWorker : public rvs::ThreadBase {
     //! returns GEMM operation type
     std::string get_ops_type(void) { return tst_ops_type; }
 
+    //! sets gemm data type
+    void set_tst_data_type(std::string data_type) { tst_data_type = data_type; }
+    //! returns gemm data type
+    std::string get_data_type(void) { return tst_data_type; }
+
+    //! sets gemm output data type
+    void set_tst_out_data_type(std::string out_data_type) { tst_out_data_type = out_data_type; }
+
     //! sets the target temperature flag
     void set_tt_flag(bool _tt_flag) { tst_tt_flag = _tt_flag; }
     //! returns the target temperature flag
@@ -216,18 +223,62 @@ class TSTWorker : public rvs::ThreadBase {
         matrix_size_c = _matrix_size_c;
     }
 
-    //! BLAS callback
-    static void blas_callback (bool status, void *user_data);
+    //! sets hot calls
+    void set_hot_calls(uint64_t _hot_calls) { tst_hot_calls = _hot_calls; }
+    //! returns hot calls
+    uint64_t get_hot_calls(void) { return tst_hot_calls; }
+
+    //! sets the matrix init
+    void set_matrix_init(std::string _matrix_init) { matrix_init = _matrix_init; }
+    //! returns matrix init
+    std::string get_matrix_init(void) { return matrix_init; }
+
+    //! sets the gemm mode
+    void set_gemm_mode(std::string _gemm_mode) { gemm_mode = _gemm_mode; }
+    //! returns gemm mode
+    std::string get_gemm_mode(void) { return gemm_mode; }
+
+    //! sets the batch size
+    void set_batch_size(int _batch_size) { batch_size = _batch_size; }
+    //! returns the batch size
+    int get_batch_size(void) { return batch_size; }
+
+    //! sets the matrix a stride
+    void set_stride_a(uint64_t _stride_a) { stride_a = _stride_a; }
+    //! returns the matrix a stride
+    uint64_t get_stride_a(void) { return stride_a; }
+
+    //! sets the matrix b stride
+    void set_stride_b(uint64_t _stride_b) { stride_b = _stride_b; }
+    //! returns the matrix b stride
+    uint64_t get_stride_b(void) { return stride_b; }
+
+    //! sets the matrix c stride
+    void set_stride_c(uint64_t _stride_c) { stride_c = _stride_c; }
+    //! returns the matrix c stride
+    uint64_t get_stride_c(void) { return stride_c; }
+
+    //! sets the matrix d stride
+    void set_stride_d(uint64_t _stride_d) { stride_d = _stride_d; }
+    //! returns the matrix d stride
+    uint64_t get_stride_d(void) { return stride_d; }
+
+    //! set blas backend source library - rocblas, hipblaslt
+    void set_blas_source(std::string _blas_source) { blas_source = _blas_source; }
+
+    //! set gemm compute type
+    void set_compute_type(std::string _compute_type) { compute_type = _compute_type; }
+
+    //! returns TRUE if the GPU reached the target temperature
+    bool get_result(void) { return result; }
+    //! returns TRUE if the test could not be completed (BLAS or SMI failure)
+    bool get_error(void) { return error; }
 
  protected:
     virtual void run(void);
-    bool do_gpu_init_training(int gpuIdx,  uint64_t matrix_size, std::string  tst_ops_type);
-    void compute_gpu_stats(void);
     bool do_thermal_stress(void);
     void log_interval_gflops(double gflops_interval);
-    void blasThread(int gpuIdx,  uint64_t matrix_size, std::string  tst_ops_type,
-        bool start, uint64_t run_duration_ms, int transa, int transb, float alpha, float beta,
-        int tst_lda_offset, int tst_ldb_offset, int tst_ldc_offset, int tst_ldd_offset);
+    void computeThread(void);
  protected:
     std::unique_ptr<rvs_blas> gpu_blas;
 
@@ -270,6 +321,10 @@ class TSTWorker : public rvs::ThreadBase {
     bool sgemm_success;
     //! GEMM operation type
     std::string tst_ops_type;
+    //! gemm data type
+    std::string tst_data_type;
+    //! gemm output data type
+    std::string tst_out_data_type;
 
     //! actual training time
     uint64_t training_time_ms;
@@ -298,13 +353,36 @@ class TSTWorker : public rvs::ThreadBase {
     float tst_beta_val;
     //! TST target temperature flag
     bool tst_tt_flag;
-    bool endtest = false;
-    //! GEMM operations synchronization mutex
-    std::mutex mutex;
-    //! GEMM operations synchronization condition variable
-    std::condition_variable cv;
-    //! blas gemm operations status
-    bool blas_status;
+    //! hot calls
+    uint64_t tst_hot_calls;
+    //! matrix init
+    std::string matrix_init;
+    //! gemm mode : basic (single), batched or strided batched
+    std::string gemm_mode;
+    //! Matrix batch count
+    int batch_size;
+    //! Stride from the start of matrix a(i)
+    //! to next matrix a(i+1) in the strided batch
+    uint64_t stride_a;
+    //! Stride from the start of matrix b(i)
+    //! to next matrix b(i+1) in the strided batch
+    uint64_t stride_b;
+    //! Stride from the start of matrix c(i)
+    //! to next matrix c(i+1) in the strided batch
+    uint64_t stride_c;
+    //! Stride from the start of matrix d(i)
+    //! to next matrix d(i+1) in the strided batch
+    uint64_t stride_d;
+    //! blas backend source library - rocblas, hipblaslt
+    std::string blas_source;
+    //! gemm compute type
+    std::string compute_type;
+    //! tells the blas thread to stop (written and read by different threads)
+    std::atomic<bool> endtest{false};
+    //! TRUE if the GPU reached the target temperature
+    bool result = false;
+    //! TRUE if the test could not be completed (set by either thread)
+    std::atomic<bool> error{false};
 };
 
 #endif  // TST_SO_INCLUDE_TST_WORKER_H_
