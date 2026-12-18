@@ -853,6 +853,35 @@ else()
   message(STATUS "hipcc not found at ${_rvs_hipcc}; omitting --offload-arch=gfx1250-strict")
 endif()
 
+# Compile the per-arch device code of each source in parallel. Jobs beyond the
+# arch count stay idle, and this multiplies with make -j, so cap it at both the
+# arch count and the logical core count. Compilers before LLVM 21 reject
+# --offload-jobs, so add it only when this compiler accepts it.
+string(REGEX MATCHALL "--offload-arch=" _rvs_offload_archs "${HCC_CXX_FLAGS}")
+list(LENGTH _rvs_offload_archs _rvs_num_archs)
+cmake_host_system_information(RESULT _rvs_num_cores QUERY NUMBER_OF_LOGICAL_CORES)
+if(_rvs_num_cores LESS _rvs_num_archs)
+  set(_rvs_offload_jobs ${_rvs_num_cores})
+else()
+  set(_rvs_offload_jobs ${_rvs_num_archs})
+endif()
+if(_rvs_offload_jobs GREATER 1 AND EXISTS "${_rvs_hipcc}")
+  set(_offload_jobs_probe "${CMAKE_BINARY_DIR}/CMakeFiles/rvs_offload_jobs_probe.hip")
+  file(WRITE "${_offload_jobs_probe}" "")
+  execute_process(
+    COMMAND "${_rvs_hipcc}" -nogpulib --offload-jobs=${_rvs_offload_jobs}
+            -x hip -c "${_offload_jobs_probe}" -o "${_offload_jobs_probe}.o"
+    RESULT_VARIABLE _offload_jobs_rc
+    OUTPUT_QUIET ERROR_QUIET)
+  file(REMOVE "${_offload_jobs_probe}" "${_offload_jobs_probe}.o")
+  if(_offload_jobs_rc EQUAL 0)
+    set(HCC_CXX_FLAGS "${HCC_CXX_FLAGS} --offload-jobs=${_rvs_offload_jobs}")
+    message(STATUS "Compiling HIP device code with --offload-jobs=${_rvs_offload_jobs}")
+  else()
+    message(STATUS "Compiler does not support --offload-jobs; compiling device code serially")
+  endif()
+endif()
+
 add_subdirectory(rvslib)
 add_subdirectory(rvs)
 add_subdirectory(gpup.so)
