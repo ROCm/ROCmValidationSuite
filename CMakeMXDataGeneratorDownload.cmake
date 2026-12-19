@@ -1,6 +1,6 @@
 ################################################################################
 ##
-## Copyright (c) 2025 Advanced Micro Devices, Inc. All rights reserved.
+## Copyright (c) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 ##
 ## MIT LICENSE:
 ## Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -30,7 +30,7 @@ project(mxDataGenerator-download NONE)
 include(ExternalProject)
 ExternalProject_Add(mxDataGenerator
   GIT_REPOSITORY    https://github.com/ROCm/mxDataGenerator.git
-  GIT_TAG           12c016dc694139317feb2e23c59028fde70beaf4
+  GIT_TAG           7acaa56b9bf9a2386cac4e95351ec442c78ebdb0
   SOURCE_DIR        "${CMAKE_BINARY_DIR}/mxDataGenerator-src"
   BINARY_DIR        "${CMAKE_BINARY_DIR}/mxDataGenerator-build"
   CONFIGURE_COMMAND ""

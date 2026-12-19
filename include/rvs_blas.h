@@ -445,6 +445,8 @@ class rvs_blas {
     size_t hbl_scale_a_size;
     //! Scale matrix B size
     size_t hbl_scale_b_size;
+    //! GPU arch without target features (e.g. gfx950)
+    std::string gfx_arch;
     //! Scale matrix A block row size
     const size_t hbl_scale_a_block_row = 32;
     //! Scale matrix A block column size

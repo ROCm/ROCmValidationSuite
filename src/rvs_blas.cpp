@@ -35,6 +35,8 @@
 #include <atomic>
 #include <algorithm>
 
+#include <mxDataGenerator/PreSwizzle.hpp>
+
 #if(defined(RVS_ROCBLAS_VERSION_FLAT) && (RVS_ROCBLAS_VERSION_FLAT >= 3001000 && RVS_ROCBLAS_VERSION_FLAT < 5000000))
   #define RVS_ROCBLAS_HAS_F8_DATATYPES 1
 #endif
@@ -48,6 +50,35 @@ rvsblas_rng_t rvsblas_seed(69069); // A fixed seed to start at
 
 // This records the main thread ID at startup
 std::thread::id rvsblas_main_thread_id = std::this_thread::get_id();
+
+// Rewrites compact [mn][kblocks] scales in place into the padded gfx950 layout
+// expected by HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT; buf must hold
+// DGen::preSwizzleScalesGFX950PaddedSize(mn, kblocks) bytes.
+static void preswizzle_scales_gfx950(uint8_t* buf, size_t mn, size_t kblocks)
+{
+  std::vector<uint8_t> compact(buf, buf + mn * kblocks);
+  auto swizzled = DGen::preSwizzleScalesGFX950(compact, {mn, kblocks});
+  std::memcpy(buf, swizzled.data(), swizzled.size());
+}
+
+// {slow, fast} dimensions of the natural scale buffer written by generateMXInput;
+// the K-block index is the fast one when isMatrixA == isTranspose.
+static std::pair<size_t, size_t> mx_scale_dims(size_t mn, size_t kblocks, bool is_matrix_a, bool is_transpose)
+{
+  if(is_matrix_a == is_transpose)
+    return {mn, kblocks};
+  return {kblocks, mn};
+}
+
+// Rewrites natural scales in place into the gfx1250 layout read by its block-scaled
+// kernels with HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0; buf must hold
+// DGen::preSwizzleScalesGFX1250PaddedSize(slow, fast, mx_block) bytes.
+static void preswizzle_scales_gfx1250(uint8_t* buf, size_t slow, size_t fast, size_t mx_block)
+{
+  std::vector<uint8_t> natural(buf, buf + slow * fast);
+  auto swizzled = DGen::preSwizzleScalesGFX1250(natural, slow, fast, mx_block);
+  std::memcpy(buf, swizzled.data(), swizzled.size());
+}
 
 // For the main thread, we use g_rocblas_seed; for other threads, we start with a different seed but
 // deterministically based on the thread id's hash function.
@@ -291,6 +322,51 @@ rvs_blas::rvs_blas(int _gpu_device_index, int _m, int _n, int _k, std::string _m
       return;
     }
 
+    // Get the GPU gfx arch.
+    hipDeviceProp_t props;
+    if(hipGetDeviceProperties(&props, gpu_device_index) == hipSuccess) {
+      std::string arch(props.gcnArchName);
+      gfx_arch = arch.substr(0, arch.find(':'));
+    }
+
+    // The pre-swizzled scale layout, its padding and the hipBLASLt kernels that read it
+    // are specific to each architecture.
+    if(hbl_scale_a == "block_preswizzle" || hbl_scale_b == "block_preswizzle") {
+      bool is_mx = (data_type == "fp4_r" || data_type == "fp6_e3m2_r" || data_type == "fp6_e2m3_r" ||
+          data_type == "mxfp8_e4m3_r" || data_type == "mxfp8_e5m2_r");
+      if(hbl_scale_a != hbl_scale_b || !is_mx || k % 32 != 0) {
+        is_error = true;
+        std::cout << "\n Invalid block_preswizzle config: needs scale_a and scale_b block_preswizzle, "
+          << "an MX data type and k a multiple of 32 !!!" << "\n";
+        return;
+      }
+
+      if(gfx_arch == "gfx950") {
+        // hipBLASLt has gfx950 pre-swizzled scale kernels only for TN fp4 with bf16 output.
+        if(data_type != "fp4_r" || out_data_type != "bf16_r" ||
+            hbl_trans_a != HIPBLAS_OP_T || hbl_trans_b != HIPBLAS_OP_N) {
+          is_error = true;
+          std::cout << "\n Invalid block_preswizzle config: gfx950 needs fp4_r data, bf16_r output, "
+            << "transa 1 and transb 0 !!!" << "\n";
+          return;
+        }
+        hbl_scale_a_size = DGen::preSwizzleScalesGFX950PaddedSize(m, k / hbl_scale_a_block_row);
+        hbl_scale_b_size = DGen::preSwizzleScalesGFX950PaddedSize(n, k / hbl_scale_b_block_col);
+      }
+      else if(gfx_arch == "gfx1250") {
+        auto [slow_a, fast_a] = mx_scale_dims(m, k / hbl_scale_a_block_row, true, hbl_trans_a == HIPBLAS_OP_T);
+        auto [slow_b, fast_b] = mx_scale_dims(n, k / hbl_scale_b_block_col, false, hbl_trans_b == HIPBLAS_OP_T);
+        hbl_scale_a_size = DGen::preSwizzleScalesGFX1250PaddedSize(slow_a, fast_a, hbl_scale_a_block_row);
+        hbl_scale_b_size = DGen::preSwizzleScalesGFX1250PaddedSize(slow_b, fast_b, hbl_scale_b_block_col);
+      }
+      else {
+        is_error = true;
+        std::cout << "\n Invalid block_preswizzle config: supported on gfx950 and gfx1250 only, found '"
+          << gfx_arch << "' !!!" << "\n";
+        return;
+      }
+    }
+
       uint64_t size_c_bytes = (beta == 0) ? 0 : size_c * get_hipdatatype_size(hbl_out_datatype);
 
       total_rotating_size
@@ -426,19 +502,21 @@ bool rvs_blas::init_gpu_device(void) {
         return false;
       }
 
-      if(hbl_scale_a == "block")
+      if(hbl_scale_a == "block" || hbl_scale_a == "block_preswizzle")
       {
         hipblasLtMatmulDescSetAttribute(hbl_matmul[i], HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, &dsa, sizeof(void*));
 
-        auto mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        auto mode = (hbl_scale_a == "block_preswizzle" && gfx_arch == "gfx950")
+          ? HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT : HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
         hipblasLtMatmulDescSetAttribute(hbl_matmul[i], HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, &mode, sizeof(uint32_t));
       }
 
-      if(hbl_scale_b == "block")
+      if(hbl_scale_b == "block" || hbl_scale_b == "block_preswizzle")
       {
         hipblasLtMatmulDescSetAttribute(hbl_matmul[i], HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER, &dsb, sizeof(void*));
 
-        auto mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        auto mode = (hbl_scale_b == "block_preswizzle" && gfx_arch == "gfx950")
+          ? HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT : HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
         hipblasLtMatmulDescSetAttribute(hbl_matmul[i], HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, &mode, sizeof(uint32_t));
       }
     }
@@ -1507,6 +1585,18 @@ void rvs_blas::generate_random_matrix_data(void) {
             false,
             matrix_init == "trig" ? "trig_float" : "hpl");
 
+        if(hbl_scale_a == "block_preswizzle") {
+          if(gfx_arch == "gfx950") {
+            preswizzle_scales_gfx950(static_cast<uint8_t*>(hsa), m, k / hbl_scale_a_block_row);
+            preswizzle_scales_gfx950(static_cast<uint8_t*>(hsb), n, k / hbl_scale_b_block_col);
+          }
+          else if(gfx_arch == "gfx1250") {
+            auto [slow_a, fast_a] = mx_scale_dims(m, k / hbl_scale_a_block_row, true, hbl_trans_a == HIPBLAS_OP_T);
+            auto [slow_b, fast_b] = mx_scale_dims(n, k / hbl_scale_b_block_col, false, hbl_trans_b == HIPBLAS_OP_T);
+            preswizzle_scales_gfx1250(static_cast<uint8_t*>(hsa), slow_a, fast_a, hbl_scale_a_block_row);
+            preswizzle_scales_gfx1250(static_cast<uint8_t*>(hsb), slow_b, fast_b, hbl_scale_b_block_col);
+          }
+        }
       }
 
       // 8-bit floating point real OCP E4M3 (fp8_e4m3_r) format
@@ -2833,7 +2923,7 @@ void rvs_blas::inject_host_scale_data(const std::vector<uint8_t> &sa,
   if (bytes_sb && hsb) std::memcpy(hsb, sb.data(), bytes_sb);
 }
 
-#include <DataGenerator.hpp>
+#include <mxDataGenerator/DataGenerator.hpp>
 
 template <typename DT>
 std::vector<uint8_t> unpackData(std::vector<uint8_t> const& dataBytes)
@@ -3031,7 +3121,7 @@ std::vector<float> generateData(T                           dgen,
                                 bool                        isMatrixA)
 {
     dgen.setSeed(seed);
-    dgen.generate(sizes, strides, opt);
+    dgen.generate({sizes.begin(), sizes.end()}, {strides.begin(), strides.end()}, opt);
 
     std::vector<uint8_t> dataBytes = dgen.getDataBytes();
     std::memcpy(data, dataBytes.data(), dataBytes.size() * sizeof(uint8_t));
@@ -3111,7 +3201,10 @@ std::vector<float> rvs_blas::generateMXInput(hipDataType            dataType,
     opt.min          = min_val;
     opt.max          = max_val;
     opt.blockScaling = scaleBlockRowSize * scaleBlockColSize;
-    opt.pattern      = initMethod == "Bounded" ? Bounded : Trigonometric;
+    if(initMethod == "Bounded")
+        opt.initMode = Bounded{};
+    else
+        opt.initMode = TrigonometricFromFloat{};
 
     const uint32_t seed = 1713573849;
 
