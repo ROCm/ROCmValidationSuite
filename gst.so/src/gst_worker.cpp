@@ -41,6 +41,7 @@
 #define GST_MEM_ALLOC_ERROR                     "memory allocation error!"
 #define GST_BLAS_ERROR                          "blas error !!!"
 #define GST_BLAS_MEMCPY_ERROR                   "HostToDevice mem copy error!"
+#define GST_BLAS_NO_SOLUTION_ERROR              "no hipBLASLt solution for this data type/problem on this GPU!"
 
 #define GST_MAX_GFLOPS_OUTPUT_KEY               "Gflop"
 #define GST_FLOPS_PER_OP_OUTPUT_KEY             "flops_per_op"
@@ -185,7 +186,7 @@ void GSTWorker::setup_blas(int *error, string *err_description) {
 
   if (gpu_blas->error()) {
     *error = 1;
-    *err_description = GST_MEM_ALLOC_ERROR;
+    *err_description = gpu_blas->no_solution() ? GST_BLAS_NO_SOLUTION_ERROR : GST_MEM_ALLOC_ERROR;
     return;
   }
 
