@@ -116,6 +116,8 @@ class rvs_blas {
     double get_time_us(void);
     //! returns TRUE if an error occured
     bool error(void) { return is_error; }
+    //! returns TRUE if hipBLASLt has no solution for the requested GEMM
+    bool no_solution(void) { return is_no_solution; }
     void generate_random_matrix_data(void);
     bool copy_data_to_gpu(void);
     template <typename Ti, typename To> bool copy_data_to_gpu(void);
@@ -334,6 +336,8 @@ class rvs_blas {
     bool is_handle_init;
     //! rocBlas guard (prevents executing blass_gemm when there are mem errors)
     bool is_error;
+    //! TRUE if hipBLASLt heuristic returned no solution
+    bool is_no_solution;
 
     // error injection frequency (number of gemm calls per error injection)
     uint64_t error_freq;

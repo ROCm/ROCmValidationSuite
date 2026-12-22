@@ -117,6 +117,7 @@ rvs_blas::rvs_blas(int _gpu_device_index, int _m, int _n, int _k, std::string _m
   , blas_handle(nullptr)
   , is_handle_init(false)
   , is_error(false)
+  , is_no_solution(false)
   , check_count(1)
   , matrix_seed(0)
   , crc_ref(0)
@@ -482,6 +483,7 @@ bool rvs_blas::init_gpu_device(void) {
     hipblasLtMatmulPreferenceDestroy(pref);
 
     if(returned_algo_count != request_algo_count) {
+      is_no_solution = true;
       std::cout << "\nIncorrect Heuristic algo. count !!!" << "\n";
       return false;
     }
