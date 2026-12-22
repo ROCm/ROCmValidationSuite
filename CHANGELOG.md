@@ -17,6 +17,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 
 - `-m` and `-c` accept comma-separated lists of modules and config files.
 - MI250X IET stress allows a 1% power tolerance.
+- Updated TransferBench to v1.71.03.
 
 ### Resolved issues
 
