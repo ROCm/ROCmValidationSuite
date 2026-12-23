@@ -12,6 +12,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 - Publish complete signed nightly and release packages to the public repos.
 - copy a public RC build to stable-staging by build number.
 - IET power stress test for MI450X.
+- Support for gfx1151 (Strix Halo APU, Radeon 8060S): `conf/gfx1151/` GST, IET and level configurations, HIP kernels built for gfx1151.
 
 ### Changed
 
