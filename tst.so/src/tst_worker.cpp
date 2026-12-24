@@ -64,6 +64,8 @@
 #define TST_LOG_GFLOPS_INTERVAL_KEY             "GFLOPS"
 #define TST_AVERAGE_EDGE_TEMP_KEY               "average edge temperature"
 #define TST_AVERAGE_JUNCTION_TEMP_KEY               "average junction temperature"
+#define TST_MAX_EDGE_TEMP_KEY                   "max edge temperature"
+#define TST_MAX_JUNCTION_TEMP_KEY               "max junction temperature"
 
 using std::string;
 
@@ -184,6 +186,12 @@ void TSTWorker::computeThread(void) {
     }
 }
 
+static std::string temp_to_str(float temp, int width = 0) {
+  char buff[32];
+  snprintf(buff, sizeof(buff), "%*.1f", width, temp);
+  return buff;
+}
+
 /**
  * @brief performs the Thermal Stress Test (TST) on 
  * the given GPU (attempts to sustain the target thermal).
@@ -199,10 +207,18 @@ bool TSTWorker::do_thermal_stress(void) {
     float     max_edge_temperature = 0;
     float     cur_junction_temperature = 0;
     float     max_junction_temperature = 0;
+    double    sum_edge_temperature = 0;
+    double    sum_junction_temperature = 0;
+    uint64_t  num_edge_samples = 0;
+    uint64_t  num_junction_samples = 0;
     string    msg;
     rvs::action_result_t action_result;
     amdsmi_status_t smi_stat;
     auto desc = action_descriptor{action_name, MODULE_NAME, gpu_id}; 
+    char gpuid_buff[12];
+
+    snprintf(gpuid_buff, sizeof(gpuid_buff), "%5d", gpu_id);
+
     // Initiate blas workload thread
     std::thread t(&TSTWorker::computeThread, this);
 
@@ -235,29 +251,39 @@ bool TSTWorker::do_thermal_stress(void) {
             cur_junction_temperature = static_cast<float>(temperature);
         }
 
-        msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-            std::to_string(gpu_id) + " " + "Current edge temperature is : " + " " + std::to_string(cur_edge_temperature);
-        rvs::lp::Log(msg, rvs::loginfo);
+        // Edge temperature is not reported on some GPUs (e.g. MI355X)
+        msg = "[" + action_name + "] " + "[GPU:: " + gpuid_buff + "] " + "Temperature(C) ";
+        if (cur_edge_temperature > 0)
+            msg += "edge " + temp_to_str(cur_edge_temperature, 5) + " ";
+        msg += "junction " + temp_to_str(cur_junction_temperature, 5);
+        rvs::lp::Log(msg, rvs::logresults);
 
-        msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-            std::to_string(gpu_id) + " " + "Current junction temperature is : " + " " + std::to_string(cur_junction_temperature);
-        rvs::lp::Log(msg, rvs::loginfo);
+        end_time = std::chrono::system_clock::now();
+
+        total_time_ms = time_diff(end_time, tst_start_time);
+
+        // The average covers the hold phase only; the ramp-up from idle would pull it down
+        bool ramp_done = (total_time_ms >= ramp_interval);
 
         // Update edge temperature to max if it is valid
         if(cur_edge_temperature > 0) {
             // Max. of edge temperature
             max_edge_temperature = std::max(max_edge_temperature, cur_edge_temperature);
+            if (ramp_done) {
+                sum_edge_temperature += cur_edge_temperature;
+                num_edge_samples++;
+            }
         }
 
         // Update junction temperature to max if it is valid
         if(cur_junction_temperature > 0) {
             // Max. of junction temperature
             max_junction_temperature = std::max(max_junction_temperature, cur_junction_temperature);
+            if (ramp_done) {
+                sum_junction_temperature += cur_junction_temperature;
+                num_junction_samples++;
+            }
         }
-
-        end_time = std::chrono::system_clock::now();
-
-        total_time_ms = time_diff(end_time, tst_start_time);
 
         msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " " + " Total time in ms " + " " + std::to_string(total_time_ms) +
@@ -290,8 +316,13 @@ bool TSTWorker::do_thermal_stress(void) {
     if (rvs::lp::Stopping() || error)
         return result;
 
+    // No edge sample means the sensor is absent (e.g. MI355X), not 0 C
+    string max_edge_str = (max_edge_temperature > 0) ? temp_to_str(max_edge_temperature) : "N/A";
+    string avg_edge_str = (num_edge_samples > 0) ?
+        temp_to_str(sum_edge_temperature / num_edge_samples) : "N/A";
+
     msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-        std::to_string(gpu_id) + " " + "max. edge temperature :" + " " + std::to_string(max_edge_temperature);
+        std::to_string(gpu_id) + " " + "max. edge temperature :" + " " + max_edge_str;
     rvs::lp::Log(msg, rvs::loginfo);
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
@@ -307,8 +338,21 @@ bool TSTWorker::do_thermal_stress(void) {
         return result;
     }
 
-    //check whether we reached the target temperature
-    if(max_junction_temperature >= target_temp) {
+    string max_junction_str = temp_to_str(max_junction_temperature);
+    string avg_junction_str = (num_junction_samples > 0) ?
+        temp_to_str(sum_junction_temperature / num_junction_samples) : "N/A";
+
+    temp_summary = "Temperature(C) ";
+    if (max_edge_temperature > 0)
+        temp_summary += "edge max " + temp_to_str(max_edge_temperature, 5) +
+            " avg " + (num_edge_samples > 0 ?
+            temp_to_str(sum_edge_temperature / num_edge_samples, 5) : string("  N/A")) + " ";
+    temp_summary += "junction max " + temp_to_str(max_junction_temperature, 5) +
+        " avg " + (num_junction_samples > 0 ?
+        temp_to_str(sum_junction_temperature / num_junction_samples, 5) : string("  N/A"));
+
+    //check whether we reached the target temperature or within the tolerance limit
+    if(max_junction_temperature >= (target_temp - (target_temp * tolerance))) {
         msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
             std::to_string(gpu_id) + " " + " Target temperature met :" + " " + std::to_string(max_junction_temperature);
         rvs::lp::Log(msg, rvs::loginfo);
@@ -336,8 +380,10 @@ bool TSTWorker::do_thermal_stress(void) {
            TST_JSON_THROTTLE_TEMP_KEY, std::to_string(throttle_temp), 
            TST_JSON_TARGET_TEMP_KEY, std::to_string(target_temp),
            TST_DTYPE_MESSAGE, tst_ops_type,
-           TST_AVERAGE_EDGE_TEMP_KEY, std::to_string(max_edge_temperature),
-           TST_AVERAGE_JUNCTION_TEMP_KEY, std::to_string(max_junction_temperature),
+           TST_MAX_EDGE_TEMP_KEY, max_edge_str,
+           TST_AVERAGE_EDGE_TEMP_KEY, avg_edge_str,
+           TST_MAX_JUNCTION_TEMP_KEY, max_junction_str,
+           TST_AVERAGE_JUNCTION_TEMP_KEY, avg_junction_str,
            "pass", result ? "true" : "false");
     action_result.state = rvs::actionstate::ACTION_RUNNING;
     action_result.status = (true == result) ? rvs::actionstatus::ACTION_SUCCESS : rvs::actionstatus::ACTION_FAILED;
@@ -361,6 +407,7 @@ void TSTWorker::run() {
     endtest = false;
     result = false;
     error = false;
+    temp_summary.clear();
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " start " + std::to_string(throttle_temp);
@@ -382,9 +429,14 @@ void TSTWorker::run() {
     if (rvs::lp::Stopping() || error)
          return;
 
+    char gpuid_buff[12];
+    snprintf(gpuid_buff, sizeof(gpuid_buff), "%5d", gpu_id);
+
     msg = "[" + action_name + "] "  +
-               "[GPU:: " + std::to_string(gpu_id) + "] " + TST_PASS_KEY + ": " +
+               "[GPU:: " + gpuid_buff + "] " + TST_PASS_KEY + ": " +
                (pass ? TST_RESULT_PASS_MESSAGE : TST_RESULT_FAIL_MESSAGE);
+    // TRUE is one character shorter than FALSE; pad so the temperatures line up
+    msg += string(pass ? 2 : 1, ' ') + temp_summary;
     rvs::lp::Log(msg, rvs::logresults);
 
     sleep(5);

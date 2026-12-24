@@ -383,6 +383,8 @@ class TSTWorker : public rvs::ThreadBase {
     bool result = false;
     //! TRUE if the test could not be completed (set by either thread)
     std::atomic<bool> error{false};
+    //! max and average temperatures, appended to the pass/fail result line
+    std::string temp_summary;
 };
 
 #endif  // TST_SO_INCLUDE_TST_WORKER_H_
