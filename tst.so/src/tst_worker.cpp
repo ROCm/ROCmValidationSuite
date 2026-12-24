@@ -64,6 +64,8 @@
 #define TST_LOG_GFLOPS_INTERVAL_KEY             "GFLOPS"
 #define TST_AVERAGE_EDGE_TEMP_KEY               "average edge temperature"
 #define TST_AVERAGE_JUNCTION_TEMP_KEY               "average junction temperature"
+#define TST_MAX_EDGE_TEMP_KEY                   "max edge temperature"
+#define TST_MAX_JUNCTION_TEMP_KEY               "max junction temperature"
 
 using std::string;
 
@@ -106,90 +108,88 @@ void TSTWorker::log_interval_gflops(double gflops_interval) {
 
 /**
  * @brief Thread function to execute blas gemm operations for GPU workload.
- * @param gpuIdx the gpu that will run the GEMM
- * @param matrix_size matrix size
- * @param tst_ops_type blas operation type
- * @param start
- * @param run_duration_ms test run duration
- * @param transa matrix A transpose operation type
- * @param transb matrix B transpose operation type
- * @param alpha scalar for matrix A*B
- * @param beta scalar for matrix C
- * @param tst_lda_offset leading dimension for matrix A
- * @param tst_ldb_offset leading dimension for matrix B
- * @param tst_ldc_offset leading dimension for matrix C
- * @param tst_ldd_offset leading dimension for matrix D
  */
-void TSTWorker::blasThread(int gpuIdx, uint64_t matrix_size, std::string tst_ops_type,
-    bool start, uint64_t run_duration_ms, int transa, int transb, float alpha, float beta,
-    int tst_lda_offset, int tst_ldb_offset, int tst_ldc_offset, int tst_ldd_offset){
+void TSTWorker::computeThread(void) {
 
-    std::chrono::time_point<std::chrono::system_clock> tst_start_time, tst_end_time;
+    std::chrono::time_point<std::chrono::system_clock> tst_start_time, tst_end_time, iter_start_time;
     double timetakenforoneiteration;
     double gflops_interval;
     double duration;
-    uint64_t gem_ops;
-    std::unique_ptr<rvs_blas> gpu_blas;
     string msg;
-    std::string blas_source = "rocblas";
-    std::string compute_type = "fp32_r";
+
+    uint64_t size_a;
+    uint64_t size_b;
+    uint64_t size_c;
 
     duration = 0;
-    gem_ops = 0;
+
+    if(matrix_size_a && matrix_size_b && matrix_size_c) {
+        size_a = matrix_size_a;
+        size_b = matrix_size_b;
+        size_c = matrix_size_c;
+    }
+    else {
+        size_a = matrix_size;
+        size_b = matrix_size;
+        size_c = matrix_size;
+    }
 
     // setup rvsBlas
-    gpu_blas = std::unique_ptr<rvs_blas>(new rvs_blas(gpuIdx, matrix_size, matrix_size, matrix_size, "default",
-          transa, transb, alpha, beta, tst_lda_offset, tst_ldb_offset, tst_ldc_offset, tst_ldd_offset, tst_ops_type,
-          "", "", 0, 0, 0, 0, 0, blas_source, compute_type, "", "", "", 0, 1));
+    gpu_blas = std::unique_ptr<rvs_blas>(new rvs_blas(gpu_device_index, size_a, size_b, size_c, matrix_init,
+          tst_trans_a, tst_trans_b, tst_alpha_val, tst_beta_val, tst_lda_offset, tst_ldb_offset, tst_ldc_offset, tst_ldd_offset,
+          tst_ops_type, tst_data_type, gemm_mode, batch_size, stride_a, stride_b, stride_c, stride_d, blas_source, compute_type,
+          tst_out_data_type, "", "", 0, tst_hot_calls));
 
-    //Genreate random matrix data
-    gpu_blas->generate_random_matrix_data();
+    bool blas_ready = !gpu_blas->error();
+    if (blas_ready) {
+        //Genreate random matrix data
+        gpu_blas->generate_random_matrix_data();
 
-    //Copy data to GPU
-    gpu_blas->copy_data_to_gpu();
+        //Copy data to GPU
+        blas_ready = gpu_blas->copy_data_to_gpu();
+    }
+
+    if (!blas_ready) {
+        msg = "[" + action_name + "] " + MODULE_NAME + " " +
+            std::to_string(gpu_id) + " " + TST_BLAS_FAILURE;
+        rvs::lp::Log(msg, rvs::logerror);
+        error = true;
+        return;
+    }
 
     tst_start_time = std::chrono::system_clock::now();
 
     //Hit the GPU with load to increase temperature
     while ( (duration < run_duration_ms) && (endtest == false) ){
-        //call the gemm blas
-        gpu_blas->run_blas_gemm(1);
+        iter_start_time = std::chrono::system_clock::now();
 
-        /* Set callback to be called upon completion of blas gemm operations */
-        gpu_blas->set_callback(blas_callback, (void *)this);
-
-        std::unique_lock<std::mutex> lk(mutex);
-        cv.wait(lk);
-
-        if(!blas_status) {
+        //call the gemm blas and wait for it to complete
+        if(!gpu_blas->run_blas_gemm(tst_hot_calls) || !gpu_blas->is_gemm_op_complete()) {
           msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " " + " BLAS gemm operations failed !!! ";
-          rvs::lp::Log(msg, rvs::logtrace);
+          rvs::lp::Log(msg, rvs::logerror);
+          error = true;
+          break;
         }
 
         //get the end time
         tst_end_time = std::chrono::system_clock::now();
         //Duration in the call
         duration = time_diff(tst_end_time, tst_start_time);
-        gem_ops++;
 
-        //Converting microseconds to seconds
-        timetakenforoneiteration = duration/1e6;
+        //Time taken by this iteration (hot calls gemms) in seconds
+        timetakenforoneiteration = std::chrono::duration<double>(tst_end_time - iter_start_time).count();
         //calculating Gemm count
-        gflops_interval = gpu_blas->gemm_gflop_count()/timetakenforoneiteration;
+        gflops_interval = (gpu_blas->gemm_gflop_count() * tst_hot_calls)/timetakenforoneiteration;
         //Print the gflops interval
         log_interval_gflops(gflops_interval);
-        // check end test to avoid unnecessary sleep
-        if (endtest)
-            break;
-        //if gemm ops greater than 10000, lets yield
-        //if this is not happening we are ending up in
-        //out of memmory state
-        if(gem_ops > 10000) {
-            sleep(1);
-            gem_ops = 0;
-        }
     }
+}
+
+static std::string temp_to_str(float temp, int width = 0) {
+  char buff[32];
+  snprintf(buff, sizeof(buff), "%*.1f", width, temp);
+  return buff;
 }
 
 /**
@@ -207,24 +207,33 @@ bool TSTWorker::do_thermal_stress(void) {
     float     max_edge_temperature = 0;
     float     cur_junction_temperature = 0;
     float     max_junction_temperature = 0;
+    double    sum_edge_temperature = 0;
+    double    sum_junction_temperature = 0;
+    uint64_t  num_edge_samples = 0;
+    uint64_t  num_junction_samples = 0;
     string    msg;
-    bool      result = true;
-    bool      start = true;
     rvs::action_result_t action_result;
     amdsmi_status_t smi_stat;
     auto desc = action_descriptor{action_name, MODULE_NAME, gpu_id}; 
+    char gpuid_buff[12];
+
+    snprintf(gpuid_buff, sizeof(gpuid_buff), "%5d", gpu_id);
+
     // Initiate blas workload thread
-    std::thread t(&TSTWorker::blasThread, this, gpu_device_index, matrix_size_a, tst_ops_type, start, run_duration_ms,
-            tst_trans_a, tst_trans_b, tst_alpha_val, tst_beta_val, tst_lda_offset, tst_ldb_offset, tst_ldc_offset, tst_ldd_offset);
+    std::thread t(&TSTWorker::computeThread, this);
 
     // Record ramp-up start time
     tst_start_time = std::chrono::system_clock::now();
 
     for (;;) {
 
-        // Check if stop signal was received
-        if (rvs::lp::Stopping())
+        // Check if stop signal was received or the blas workload failed
+        if (rvs::lp::Stopping() || error)
             break;
+
+        // A failed read must not be reported as the previous sample
+        cur_edge_temperature = 0;
+        cur_junction_temperature = 0;
 
         // Get GPU's current edge temperature
         smi_stat = amdsmi_get_temp_metric(smi_device_handle, AMDSMI_TEMPERATURE_TYPE_EDGE,
@@ -242,29 +251,39 @@ bool TSTWorker::do_thermal_stress(void) {
             cur_junction_temperature = static_cast<float>(temperature);
         }
 
-        msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-            std::to_string(gpu_id) + " " + "Current edge temperature is : " + " " + std::to_string(cur_edge_temperature);
-        rvs::lp::Log(msg, rvs::loginfo);
+        // Edge temperature is not reported on some GPUs (e.g. MI355X)
+        msg = "[" + action_name + "] " + "[GPU:: " + gpuid_buff + "] " + "Temperature(C) ";
+        if (cur_edge_temperature > 0)
+            msg += "edge " + temp_to_str(cur_edge_temperature, 5) + " ";
+        msg += "junction " + temp_to_str(cur_junction_temperature, 5);
+        rvs::lp::Log(msg, rvs::logresults);
 
-        msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-            std::to_string(gpu_id) + " " + "Current junction temperature is : " + " " + std::to_string(cur_junction_temperature);
-        rvs::lp::Log(msg, rvs::loginfo);
+        end_time = std::chrono::system_clock::now();
+
+        total_time_ms = time_diff(end_time, tst_start_time);
+
+        // The average covers the hold phase only; the ramp-up from idle would pull it down
+        bool ramp_done = (total_time_ms >= ramp_interval);
 
         // Update edge temperature to max if it is valid
         if(cur_edge_temperature > 0) {
             // Max. of edge temperature
             max_edge_temperature = std::max(max_edge_temperature, cur_edge_temperature);
+            if (ramp_done) {
+                sum_edge_temperature += cur_edge_temperature;
+                num_edge_samples++;
+            }
         }
 
         // Update junction temperature to max if it is valid
         if(cur_junction_temperature > 0) {
             // Max. of junction temperature
             max_junction_temperature = std::max(max_junction_temperature, cur_junction_temperature);
+            if (ramp_done) {
+                sum_junction_temperature += cur_junction_temperature;
+                num_junction_samples++;
+            }
         }
-
-        end_time = std::chrono::system_clock::now();
-
-        total_time_ms = time_diff(end_time, tst_start_time);
 
         msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " " + " Total time in ms " + " " + std::to_string(total_time_ms) +
@@ -276,27 +295,64 @@ bool TSTWorker::do_thermal_stress(void) {
         }
 
         // It doesnt make sense to read temperature continously so slowing down
-        sleep(1000);
+        sleep(sample_interval);
+    }
 
-        // Check if stop signal was received
-        if (rvs::lp::Stopping()) {
-            result = true;
-            goto end;
+    // Stop the blas workload before the verdict, so that a blas failure
+    // in the last sampling period is not reported as a thermal result
+    endtest = true;
+
+    if (true == t.joinable()) {
+
+        try {
+            t.join();
+        }
+        catch (std::exception& e) {
+            std::cout << "Standard exception: " << e.what() << std::endl;
         }
     }
 
+    // No verdict for a stopped or failed run
+    if (rvs::lp::Stopping() || error)
+        return result;
+
+    // No edge sample means the sensor is absent (e.g. MI355X), not 0 C
+    string max_edge_str = (max_edge_temperature > 0) ? temp_to_str(max_edge_temperature) : "N/A";
+    string avg_edge_str = (num_edge_samples > 0) ?
+        temp_to_str(sum_edge_temperature / num_edge_samples) : "N/A";
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
-        std::to_string(gpu_id) + " " + "max. edge temperature :" + " " + std::to_string(max_edge_temperature);
+        std::to_string(gpu_id) + " " + "max. edge temperature :" + " " + max_edge_str;
     rvs::lp::Log(msg, rvs::loginfo);
 
     msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
         std::to_string(gpu_id) + " " + "max. junction temperature :" + " " + std::to_string(max_junction_temperature);
     rvs::lp::Log(msg, rvs::loginfo);
 
+    // The verdict is based on the junction temperature
+    if(max_junction_temperature <= 0) {
+        msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
+            std::to_string(gpu_id) + " " + "Junction temperature could not be read";
+        rvs::lp::Log(msg, rvs::logerror);
+        error = true;
+        return result;
+    }
 
-    //check whether we reached the target temperature
-    if(max_junction_temperature >= target_temp) {
+    string max_junction_str = temp_to_str(max_junction_temperature);
+    string avg_junction_str = (num_junction_samples > 0) ?
+        temp_to_str(sum_junction_temperature / num_junction_samples) : "N/A";
+
+    temp_summary = "Temperature(C) ";
+    if (max_edge_temperature > 0)
+        temp_summary += "edge max " + temp_to_str(max_edge_temperature, 5) +
+            " avg " + (num_edge_samples > 0 ?
+            temp_to_str(sum_edge_temperature / num_edge_samples, 5) : string("  N/A")) + " ";
+    temp_summary += "junction max " + temp_to_str(max_junction_temperature, 5) +
+        " avg " + (num_junction_samples > 0 ?
+        temp_to_str(sum_junction_temperature / num_junction_samples, 5) : string("  N/A"));
+
+    //check whether we reached the target temperature or within the tolerance limit
+    if(max_junction_temperature >= (target_temp - (target_temp * tolerance))) {
         msg = "[" + action_name + "] " + MODULE_NAME + " " + "GPU " +
             std::to_string(gpu_id) + " " + " Target temperature met :" + " " + std::to_string(max_junction_temperature);
         rvs::lp::Log(msg, rvs::loginfo);
@@ -324,8 +380,10 @@ bool TSTWorker::do_thermal_stress(void) {
            TST_JSON_THROTTLE_TEMP_KEY, std::to_string(throttle_temp), 
            TST_JSON_TARGET_TEMP_KEY, std::to_string(target_temp),
            TST_DTYPE_MESSAGE, tst_ops_type,
-           TST_AVERAGE_EDGE_TEMP_KEY, std::to_string(max_edge_temperature),
-           TST_AVERAGE_JUNCTION_TEMP_KEY, std::to_string(max_junction_temperature),
+           TST_MAX_EDGE_TEMP_KEY, max_edge_str,
+           TST_AVERAGE_EDGE_TEMP_KEY, avg_edge_str,
+           TST_MAX_JUNCTION_TEMP_KEY, max_junction_str,
+           TST_AVERAGE_JUNCTION_TEMP_KEY, avg_junction_str,
            "pass", result ? "true" : "false");
     action_result.state = rvs::actionstate::ACTION_RUNNING;
     action_result.status = (true == result) ? rvs::actionstatus::ACTION_SUCCESS : rvs::actionstatus::ACTION_FAILED;
@@ -336,19 +394,6 @@ bool TSTWorker::do_thermal_stress(void) {
         std::to_string(gpu_id) + " " + " End of worker thread " ;
     rvs::lp::Log(msg, rvs::loginfo);
 
-end:
-
-    endtest = true;
-
-    if (true == t.joinable()) {
-
-        try {
-            t.join();
-        }
-        catch (std::exception& e) {
-            std::cout << "Standard exception: " << e.what() << std::endl;
-        }
-    }
     return result;
 }
 
@@ -358,43 +403,42 @@ end:
 void TSTWorker::run() {
     string msg, err_description;
 
+    // the worker is reused when the action count is greater than 1
+    endtest = false;
+    result = false;
+    error = false;
+    temp_summary.clear();
+
     msg = "[" + action_name + "] " + MODULE_NAME + " " +
             std::to_string(gpu_id) + " start " + std::to_string(throttle_temp);
 
     rvs::lp::Log(msg, rvs::loginfo);
+
+    // no temperature can be read without the handle (logged by the action)
+    if (smi_device_handle == nullptr) {
+        error = true;
+        return;
+    }
 
     if (run_duration_ms < MAX_MS_TRAIN_GPU)
         run_duration_ms += MAX_MS_TRAIN_GPU;
 
     bool pass = do_thermal_stress();
 
-    // check if stop signal was received
-    if (rvs::lp::Stopping())
+    // check if stop signal was received or the test could not be completed
+    if (rvs::lp::Stopping() || error)
          return;
 
+    char gpuid_buff[12];
+    snprintf(gpuid_buff, sizeof(gpuid_buff), "%5d", gpu_id);
+
     msg = "[" + action_name + "] "  +
-               "[GPU:: " + std::to_string(gpu_id) + "] " + TST_PASS_KEY + ": " +
+               "[GPU:: " + gpuid_buff + "] " + TST_PASS_KEY + ": " +
                (pass ? TST_RESULT_PASS_MESSAGE : TST_RESULT_FAIL_MESSAGE);
+    // TRUE is one character shorter than FALSE; pad so the temperatures line up
+    msg += string(pass ? 2 : 1, ' ') + temp_summary;
     rvs::lp::Log(msg, rvs::logresults);
 
     sleep(5);
-}
-
-/**
- * @brief blas callback function upon gemm operation completion
- * @param status gemm operation status
- * @param user_data user data set
- */
-void TSTWorker::blas_callback (bool status, void *user_data) {
-
-  if(!user_data) {
-    return;
-  }
-  TSTWorker* worker = (TSTWorker*)user_data;
-
-  /* Notify gst worker thread gemm operation completion */
-  std::lock_guard<std::mutex> lk(worker->mutex);
-  worker->blas_status = status;
-  worker->cv.notify_one();
 }
 

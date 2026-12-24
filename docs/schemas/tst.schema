@@ -28,7 +28,13 @@
               "gpu_index": {
                 "type": "string"
               },
+              "max edge temperature": {
+                "type": "string"
+              },
               "average edge temperature": {
+                "type": "string"
+              },
+              "max junction temperature": {
                 "type": "string"
               },
               "average junction temperature": {

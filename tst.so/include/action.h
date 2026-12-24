@@ -1,6 +1,6 @@
 /********************************************************************************
  *
- * Copyright (c) 2018-2023 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (c) 2018-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * MIT LICENSE:
  * Permission is hereby granted, free of charge, to any person obtaining a copy of
@@ -109,6 +109,39 @@ class tst_action: public rvs::actionbase {
     int      tst_ldc_offset;
     int      tst_ldd_offset;
 
+    //! gemm data type
+    std::string tst_data_type;
+    //! gemm output data type
+    std::string tst_out_data_type;
+
+    //! matrix initialization method :
+    //! default, random integer or trignometric float
+    std::string tst_matrix_init;
+
+    //! gemm mode : basic (single), batched or strided batched
+    std::string tst_gemm_mode;
+
+    //! Matrix batch count
+    int tst_batch_size;
+
+    //! Stride from the start of matrix a(i)
+    //! to next matrix a(i+1) in the strided batch
+    uint64_t tst_stride_a;
+    //! Stride from the start of matrix b(i)
+    //! to next matrix b(i+1) in the strided batch
+    uint64_t tst_stride_b;
+    //! Stride from the start of matrix c(i)
+    //! to next matrix c(i+1) in the strided batch
+    uint64_t tst_stride_c;
+    //! Stride from the start of matrix d(i)
+    //! to next matrix d(i+1) in the strided batch
+    uint64_t tst_stride_d;
+
+    //! blas backend source library - rocblas, hipblaslt
+    std::string tst_blas_source;
+    //! gemm compute type
+    std::string tst_compute_type;
+
     friend class TSTWorker;
 
     //! list of GPUs (along with some identification data) which are
@@ -130,7 +163,7 @@ class tst_action: public rvs::actionbase {
  */    
     int get_all_selected_gpus(void);
 
-    bool do_thermal_test(std::map<int, uint16_t> tst_gpus_device_index);
+    int do_thermal_test(std::map<int, uint16_t> tst_gpus_device_index);
 };
 
 #endif  // TST_SO_INCLUDE_ACTION_H_

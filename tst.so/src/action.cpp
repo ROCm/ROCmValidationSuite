@@ -55,6 +55,9 @@ using std::map;
 using std::regex;
 using std::fstream;
 
+#if(defined(RVS_ROCBLAS_VERSION_FLAT) && (RVS_ROCBLAS_VERSION_FLAT >= 3001000 && RVS_ROCBLAS_VERSION_FLAT < 5000000))
+  #define RVS_ROCBLAS_HAS_F8_DATATYPES 1
+#endif
 
 #define RVS_CONF_THROTTLE_TEMP_KEY      "throttle_temp"
 #define RVS_CONF_TARGET_TEMP_KEY        "target_temp"
@@ -77,6 +80,18 @@ using std::fstream;
 #define RVS_CONF_LDB_OFFSET             "ldb"
 #define RVS_CONF_LDC_OFFSET             "ldc"
 #define RVS_CONF_LDD_OFFSET             "ldd"
+#define RVS_CONF_TST_DATA_TYPE          "data_type"
+#define RVS_CONF_TST_OUT_DATA_TYPE      "out_data_type"
+#define RVS_CONF_HOT_CALLS              "hot_calls"
+#define RVS_CONF_MATRIX_INIT            "matrix_init"
+#define RVS_CONF_GEMM_MODE              "gemm_mode"
+#define RVS_CONF_BATCH_SIZE             "batch_size"
+#define RVS_CONF_STRIDE_A               "stride_a"
+#define RVS_CONF_STRIDE_B               "stride_b"
+#define RVS_CONF_STRIDE_C               "stride_c"
+#define RVS_CONF_STRIDE_D               "stride_d"
+#define RVS_CONF_BLAS_SOURCE_KEY        "blas_source"
+#define RVS_CONF_COMPUTE_TYPE_KEY       "compute_type"
 #define RVS_CONF_TT_FLAG                "targettemp_met"
 #define RVS_TT_MESSAGE                  "target_temp"
 #define RVS_DTYPE_MESSAGE               "dtype"
@@ -86,12 +101,27 @@ using std::fstream;
 #define TST_DEFAULT_RAMP_INTERVAL       5000
 #define TST_DEFAULT_LOG_INTERVAL        1000
 #define TST_DEFAULT_MAX_VIOLATIONS      0
-#define TST_DEFAULT_TOLERANCE           0.1
-#define TST_DEFAULT_SAMPLE_INTERVAL     100
+#define TST_DEFAULT_TOLERANCE           0
+#define TST_DEFAULT_SAMPLE_INTERVAL     1000
 #define TST_DEFAULT_MATRIX_SIZE         5760
+#define TST_DEFAULT_MATRIX_SIZE_A       0
+#define TST_DEFAULT_MATRIX_SIZE_B       0
+#define TST_DEFAULT_MATRIX_SIZE_C       0
 #define RVS_DEFAULT_PARALLEL            false
 #define RVS_DEFAULT_DURATION            500
-#define TST_DEFAULT_OPS_TYPE            "sgemm"
+#define TST_DEFAULT_OPS_TYPE            ""
+#define TST_DEFAULT_DATA_TYPE           ""
+#define TST_DEFAULT_OUT_DATA_TYPE       ""
+#define TST_DEFAULT_HOT_CALLS           1
+#define TST_DEFAULT_MATRIX_INIT         "default"
+#define TST_DEFAULT_GEMM_MODE           ""
+#define TST_DEFAULT_BATCH_SIZE          0
+#define TST_DEFAULT_STRIDE_A            0
+#define TST_DEFAULT_STRIDE_B            0
+#define TST_DEFAULT_STRIDE_C            0
+#define TST_DEFAULT_STRIDE_D            0
+#define TST_DEFAULT_BLAS_SOURCE         "rocblas"
+#define TST_DEFAULT_COMPUTE_TYPE        "fp32_r"
 #define TST_DEFAULT_TRANS_A             0
 #define TST_DEFAULT_TRANS_B             1
 #define TST_DEFAULT_ALPHA_VAL           1
@@ -225,7 +255,7 @@ bool tst_action::get_all_tst_config_keys(void) {
       bsts = false;
     }
 
-    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYA, &tst_matrix_size_a, TST_DEFAULT_MATRIX_SIZE);
+    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYA, &tst_matrix_size_a, TST_DEFAULT_MATRIX_SIZE_A);
     if (error == 1) {
         msg = "invalid '" +
         std::string(RVS_CONF_MATRIX_SIZE_KEYA) + "' key value";
@@ -233,7 +263,7 @@ bool tst_action::get_all_tst_config_keys(void) {
         bsts = false;
     }
 
-    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYB, &tst_matrix_size_b, TST_DEFAULT_MATRIX_SIZE);
+    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYB, &tst_matrix_size_b, TST_DEFAULT_MATRIX_SIZE_B);
     if (error == 1) {
         msg = "invalid '" +
         std::string(RVS_CONF_MATRIX_SIZE_KEYB) + "' key value";
@@ -241,7 +271,7 @@ bool tst_action::get_all_tst_config_keys(void) {
         bsts = false;
     }
 
-    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYC, &tst_matrix_size_c, TST_DEFAULT_MATRIX_SIZE);
+    error = property_get_int<uint64_t>(RVS_CONF_MATRIX_SIZE_KEYC, &tst_matrix_size_c, TST_DEFAULT_MATRIX_SIZE_C);
     if (error == 1) {
         msg = "invalid '" +
         std::string(RVS_CONF_MATRIX_SIZE_KEYC) + "' key value";
@@ -321,6 +351,122 @@ bool tst_action::get_all_tst_config_keys(void) {
         bsts = false;
     }
 
+    error = property_get<std::string>(RVS_CONF_TST_DATA_TYPE, &tst_data_type, TST_DEFAULT_DATA_TYPE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_TST_DATA_TYPE) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get<std::string>(RVS_CONF_TST_OUT_DATA_TYPE, &tst_out_data_type, TST_DEFAULT_OUT_DATA_TYPE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_TST_OUT_DATA_TYPE) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<uint64_t>(RVS_CONF_HOT_CALLS, &tst_hot_calls, TST_DEFAULT_HOT_CALLS);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_HOT_CALLS) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get<std::string>(RVS_CONF_MATRIX_INIT, &tst_matrix_init, TST_DEFAULT_MATRIX_INIT);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_MATRIX_INIT) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get<std::string>(RVS_CONF_GEMM_MODE, &tst_gemm_mode, TST_DEFAULT_GEMM_MODE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_GEMM_MODE) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<int>(RVS_CONF_BATCH_SIZE, &tst_batch_size, TST_DEFAULT_BATCH_SIZE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_BATCH_SIZE) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<uint64_t>(RVS_CONF_STRIDE_A, &tst_stride_a, TST_DEFAULT_STRIDE_A);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_STRIDE_A) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<uint64_t>(RVS_CONF_STRIDE_B, &tst_stride_b, TST_DEFAULT_STRIDE_B);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_STRIDE_B) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<uint64_t>(RVS_CONF_STRIDE_C, &tst_stride_c, TST_DEFAULT_STRIDE_C);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_STRIDE_C) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get_int<uint64_t>(RVS_CONF_STRIDE_D, &tst_stride_d, TST_DEFAULT_STRIDE_D);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_STRIDE_D) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get<std::string>(RVS_CONF_BLAS_SOURCE_KEY, &tst_blas_source, TST_DEFAULT_BLAS_SOURCE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_BLAS_SOURCE_KEY) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    error = property_get<std::string>(RVS_CONF_COMPUTE_TYPE_KEY, &tst_compute_type, TST_DEFAULT_COMPUTE_TYPE);
+    if (error == 1) {
+        msg = "invalid '" +
+        std::string(RVS_CONF_COMPUTE_TYPE_KEY) + "' key value";
+        rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+        bsts = false;
+    }
+
+    /* Set minimum sample interval as default */
+    if (tst_sample_interval < TST_DEFAULT_SAMPLE_INTERVAL) {
+        tst_sample_interval = TST_DEFAULT_SAMPLE_INTERVAL;
+    }
+
+    /* If operation and data type both not set, default to sgemm */
+    if ((tst_ops_type == TST_DEFAULT_OPS_TYPE) && (tst_data_type == TST_DEFAULT_DATA_TYPE)) {
+        tst_ops_type = "sgemm";
+    }
+
+#if !defined(RVS_ROCBLAS_HAS_F8_DATATYPES)
+    if (tst_blas_source == "rocblas") {
+        if(tst_data_type == "fp8_r") {
+            msg = "The version of rocBLAS currently in use no longer supports FP8.";
+            rvs::lp::Err(msg, MODULE_NAME_CAPS, action_name);
+            bsts = false;
+        }
+    }
+#endif
+
     return bsts;
 }
 
@@ -355,13 +501,15 @@ void tst_action::hip_to_smi_indices(void) {
 
 /**
  * @brief runs the thermal stress test (TST).
- * @return true if no error occured, false otherwise
+ * @return action result (rvs::ACTION_RESULT_PASS/FAIL/ERROR)
  */
-bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
+int tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
 
     std::string  msg;
     size_t       k = 0;
     int          gpuId;
+    bool         any_fail = false;
+    bool         any_error = false;
     int hip_num_gpu_devices;
     (void)hipGetDeviceCount(&hip_num_gpu_devices);
 
@@ -400,10 +548,23 @@ bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
             workers[i].set_target_temp(tst_target_temp);
             workers[i].set_throttle_temp(tst_throttle_temp);
             workers[i].set_tolerance(tst_tolerance);
+            workers[i].set_matrix_size(tst_matrix_size);
             workers[i].set_matrix_size_a(tst_matrix_size_a);
             workers[i].set_matrix_size_b(tst_matrix_size_b);
             workers[i].set_matrix_size_c(tst_matrix_size_c);
             workers[i].set_tst_ops_type(tst_ops_type);
+            workers[i].set_tst_data_type(tst_data_type);
+            workers[i].set_tst_out_data_type(tst_out_data_type);
+            workers[i].set_hot_calls(tst_hot_calls);
+            workers[i].set_matrix_init(tst_matrix_init);
+            workers[i].set_gemm_mode(tst_gemm_mode);
+            workers[i].set_batch_size(tst_batch_size);
+            workers[i].set_stride_a(tst_stride_a);
+            workers[i].set_stride_b(tst_stride_b);
+            workers[i].set_stride_c(tst_stride_c);
+            workers[i].set_stride_d(tst_stride_d);
+            workers[i].set_blas_source(tst_blas_source);
+            workers[i].set_compute_type(tst_compute_type);
             workers[i].set_matrix_transpose_a(tst_trans_a);
             workers[i].set_matrix_transpose_b(tst_trans_b);
             workers[i].set_alpha_val(tst_alpha_val);
@@ -431,7 +592,7 @@ bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
 
                 // check if stop signal was received
                 if (rvs::lp::Stopping()) {
-                    return false;
+                    return rvs::ACTION_RESULT_ERROR;
                 }
             }
         }
@@ -443,7 +604,15 @@ bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
 
         // check if stop signal was received
         if (rvs::lp::Stopping())
-            return false;
+            return rvs::ACTION_RESULT_ERROR;
+
+        // workers are reused by the next iteration, so collect results now
+        for (i = 0; i < tst_gpus_device_index.size(); i++) {
+            if (workers[i].get_error())
+                any_error = true;
+            else if (!workers[i].get_result())
+                any_fail = true;
+        }
 
         if (property_count == ++k) {
             break;
@@ -456,7 +625,12 @@ bool tst_action::do_thermal_test(map<int, uint16_t> tst_gpus_device_index) {
 
     sleep(1000);
 
-    return true;
+    // same precedence as the overall RVS result: FAIL over ERROR
+    if (any_fail)
+        return rvs::ACTION_RESULT_FAIL;
+    if (any_error)
+        return rvs::ACTION_RESULT_ERROR;
+    return rvs::ACTION_RESULT_PASS;
 }
 
 /**
@@ -517,11 +691,7 @@ int tst_action::get_all_selected_gpus(void) {
         return rvs::ACTION_RESULT_SKIPPED;
     }
 
-    int tst_res = 0;
-    if(do_thermal_test(tst_gpus_device_index))
-        tst_res = rvs::ACTION_RESULT_PASS;
-    else 
-        tst_res = rvs::lp::Stopping() ? rvs::ACTION_RESULT_ERROR : rvs::ACTION_RESULT_FAIL;
+    int tst_res = do_thermal_test(tst_gpus_device_index);
      //amdsmi_shut_down();
     return tst_res;
 }
