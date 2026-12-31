@@ -25,6 +25,7 @@ Full documentation for RVS is available at [ROCmValidationSuite.Readme](https://
 - IET invalid power value and false pass on GPU partitions without power reporting.
 - IET and pulse MCM die type mismatch when `device` or `device_index` selects a subset.
 - MEM now reports PASS, FAIL or ERROR per test and per GPU, runs all enabled tests, and fails the action when memory errors are detected.
+- PBQT xGMI bandwidth no longer varies between GPU pairs on MI350X and MI355X.
 
 ## RVS 1.7.0
 
